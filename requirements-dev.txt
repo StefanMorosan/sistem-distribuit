@@ -1,0 +1,2 @@
+# Doar dependențele de dezvoltare/test. Increment 1 folosește biblioteca standard Python 3.11+.
+pytest>=8

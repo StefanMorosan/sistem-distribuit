@@ -1,0 +1,44 @@
+
+## Scenariul A — consumator cade după efect, înainte de ACK (cu deduplicare)
+
+{"timestamp": "2026-11-26T13:12:09.452Z", "level": "INFO", "component": "producer", "event": "message_published", "correlationId": "corr-42", "messageId": "msg-1", "result": "inserted", "durationMs": null, "errorCode": null}
+Stare inițială: msg-1 în stadiul 'ready', niciun efect.
+Acțiune: procesul cade după efectul local și înainte de ACK.
+Eșec injectat: procesul cade după efect, înainte de ACK
+- Imediat după cădere: status=leased, attempts=1, last_error=None, efecte_pentru_ORD-1=1
+Recuperare: visibility timeout expirat, broker-ul redă mesajul.
+{"timestamp": "2026-11-26T13:12:09.455Z", "level": "INFO", "component": "consumer", "event": "message_processed", "correlationId": "corr-42", "messageId": "msg-1", "result": "duplicate_ignored:attempt=2", "durationMs": 0.4, "errorCode": null}
+Rezultat procesare la redare: duplicate_ignored
+- Stare finală: status=acked, attempts=2, last_error=None, efecte_pentru_ORD-1=1
+
+## Scenariul B — același eșec, fără deduplicare (comparație)
+
+{"timestamp": "2026-11-26T13:12:09.460Z", "level": "INFO", "component": "producer", "event": "message_published", "correlationId": "corr-42", "messageId": "msg-1", "result": "inserted", "durationMs": null, "errorCode": null}
+Stare inițială: msg-1 în stadiul 'ready', niciun efect.
+Acțiune: procesul cade după efectul local și înainte de ACK.
+Eșec injectat: procesul cade după efect, înainte de ACK
+- Imediat după cădere: status=leased, attempts=1, last_error=None, efecte_pentru_ORD-1=1
+Recuperare: visibility timeout expirat, broker-ul redă mesajul.
+{"timestamp": "2026-11-26T13:12:09.463Z", "level": "INFO", "component": "consumer", "event": "message_processed", "correlationId": "corr-42", "messageId": "msg-1", "result": "applied:attempt=2", "durationMs": 1.43, "errorCode": null}
+Rezultat procesare la redare: applied
+- Stare finală: status=acked, attempts=2, last_error=None, efecte_pentru_ORD-1=2
+
+## Scenariul C — mesaj neprocesabil (contract încălcat)
+
+Acțiune: se publică un mesaj cu schemaVersion=2 (necunoscut consumatorului v1).
+{"timestamp": "2026-11-26T13:12:09.469Z", "level": "ERROR", "component": "consumer", "event": "message_rejected", "correlationId": "corr-poison", "messageId": "msg-poison", "result": "rejected_dead_letter:dead", "durationMs": 0.4, "errorCode": "UNSUPPORTED_SCHEMA_VERSION"}
+Rezultat: rejected_dead_letter. Eroarea este permanentă, deci nu există retry.
+Dead letter queue: [{'message_id': 'msg-poison', 'correlation_id': 'corr-poison', 'message_type': 'order.submitted', 'attempts': 1, 'last_error': 'UNSUPPORTED_SCHEMA_VERSION'}]
+
+## Scenariul D — eroare tranzitorie permanentă: retry limitat, apoi dead letter
+
+{"timestamp": "2026-11-26T13:12:09.474Z", "level": "INFO", "component": "producer", "event": "message_published", "correlationId": "corr-flaky", "messageId": "msg-flaky", "result": "inserted", "durationMs": null, "errorCode": null}
+Acțiune: baza efectului returnează eroare tranzitorie la fiecare apel (simulat).
+{"timestamp": "2026-11-26T13:12:09.475Z", "level": "WARNING", "component": "consumer", "event": "effect_failed_transient", "correlationId": "corr-flaky", "messageId": "msg-flaky", "result": "retry_scheduled:retry", "durationMs": 0.4, "errorCode": "EFFECT_TEMPORARILY_UNAVAILABLE"}
+Încercarea 1: retry_scheduled
+{"timestamp": "2026-11-26T13:12:09.476Z", "level": "WARNING", "component": "consumer", "event": "effect_failed_transient", "correlationId": "corr-flaky", "messageId": "msg-flaky", "result": "retry_scheduled:retry", "durationMs": 0.29, "errorCode": "EFFECT_TEMPORARILY_UNAVAILABLE"}
+Încercarea 2: retry_scheduled
+{"timestamp": "2026-11-26T13:12:09.477Z", "level": "WARNING", "component": "consumer", "event": "effect_failed_transient", "correlationId": "corr-flaky", "messageId": "msg-flaky", "result": "rejected_dead_letter:dead", "durationMs": 0.29, "errorCode": "EFFECT_TEMPORARILY_UNAVAILABLE"}
+Încercarea 3: rejected_dead_letter
+Dead letter queue: [{'message_id': 'msg-flaky', 'correlation_id': 'corr-flaky', 'message_type': 'order.submitted', 'attempts': 3, 'last_error': 'EFFECT_TEMPORARILY_UNAVAILABLE'}]
+- Stare finală: status=dead, attempts=3, last_error=EFFECT_TEMPORARILY_UNAVAILABLE, efecte_pentru_ORD-F=0
