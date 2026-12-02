@@ -10,6 +10,9 @@ Garanții oferite de broker (detalii și limite în docs/adr/0001-*.md):
 
 Broker-ul nu validează conținutul: validarea contractului este responsabilitatea producătorului
 (Producer.send) și a consumatorului (consumer.process_one).
+
+Increment 2: o instanță poate fi folosită din mai multe fire (endpoint-urile FastAPI sincrone rulează
+într-un threadpool). Conexiunea SQLite este partajată, iar accesul este serializat printr-un lock.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 import json
 import random
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -67,7 +71,8 @@ class Broker:
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts trebuie să fie cel puțin 1")
-        self._conn = sqlite3.connect(path, isolation_level=None, timeout=5.0)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(path, isolation_level=None, timeout=5.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
@@ -79,18 +84,20 @@ class Broker:
         self._rng = rng or random.Random()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield self._conn
-        except BaseException:
-            self._conn.execute("ROLLBACK")
-            raise
-        else:
-            self._conn.execute("COMMIT")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
 
     # ------------------------------------------------------------------ producător
     def publish(self, envelope: dict) -> bool:
@@ -190,15 +197,17 @@ class Broker:
 
     # ------------------------------------------------------------------ diagnostic
     def status_of(self, message_id: str) -> Optional[dict]:
-        row = self._conn.execute(
-            "SELECT message_id, status, attempts, max_attempts, not_before, last_error FROM messages WHERE message_id = ?",
-            (message_id,),
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT message_id, status, attempts, max_attempts, not_before, last_error FROM messages WHERE message_id = ?",
+                (message_id,),
+            ).fetchone()
         return dict(row) if row else None
 
     def dead_letters(self) -> list[dict]:
-        rows = self._conn.execute(
-            """SELECT message_id, correlation_id, message_type, attempts, last_error
-               FROM messages WHERE status = 'dead' ORDER BY rowid"""
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT message_id, correlation_id, message_type, attempts, last_error
+                   FROM messages WHERE status = 'dead' ORDER BY rowid"""
+            ).fetchall()
         return [dict(r) for r in rows]

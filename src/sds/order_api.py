@@ -1,0 +1,168 @@
+"""Order API (increment 2): punctul de intrare HTTP al sistemului. Contract: contracts/order-api.v1.md.
+
+POST /v1/orders  -> 202 Accepted: comanda este înregistrată durabil; plata se face asincron (worker).
+GET  /v1/orders/{orderId} -> starea comenzii, inclusiv rezultatul plății.
+
+Răspunsul 202 înseamnă „comanda există și evenimentul ei va fi publicat”, nu „plata s-a efectuat”.
+Dacă broker-ul este indisponibil la POST, comanda rămâne în outbox și răspunsul este tot 202:
+promisiunea făcută clientului este susținută de tranzacția locală, nu de broker.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal, Optional
+
+from fastapi import FastAPI, Header, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from .broker import Broker
+from .http_common import (
+    IDEMPOTENCY_HEADER,
+    REPLAYED_HEADER,
+    ApiError,
+    correlation_id_of,
+    error_responses,
+    header_docs,
+    install_http_common,
+    request_hash,
+    require_idempotency_key,
+)
+from .logs import StructuredLogger
+from .order_service import IdempotencyConflict, OrderRecord, OrderRepository, relay_outbox
+from .producer import Producer
+
+API_VERSION = "1.0.0"
+
+OrderStatus = Literal["accepted", "paid", "declined", "payment_failed", "needs_reconciliation"]
+
+
+class CreateOrderRequest(BaseModel):
+    """Câmpurile necunoscute sunt ignorate (compatibilitate înainte)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    amountCents: Annotated[int, Field(strict=True, ge=0, le=100_000_000)]
+    currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] = "MDL"
+
+
+class OrderAccepted(BaseModel):
+    orderId: str
+    status: Literal["accepted"]
+    amountCents: int
+    currency: str
+    correlationId: str
+    createdAt: str
+
+
+class PaymentInfo(BaseModel):
+    status: Literal["captured", "declined"]
+    paymentId: str
+
+
+class OrderView(BaseModel):
+    orderId: str
+    status: OrderStatus
+    amountCents: int
+    currency: str
+    createdAt: str
+    payment: Optional[PaymentInfo] = None
+
+
+def create_order_app(repo: OrderRepository, broker: Broker, *, logger: Optional[StructuredLogger] = None) -> FastAPI:
+    log = logger or StructuredLogger("order-api")
+    producer = Producer(broker, log)
+    app = FastAPI(title="Order API", version=API_VERSION,
+                  description="Punctul de intrare al sistemului. Contract: contracts/order-api.v1.md")
+    app.state.repo = repo
+    app.state.broker = broker
+    install_http_common(app, log)
+
+    @app.post(
+        "/v1/orders",
+        status_code=202,
+        openapi_extra=header_docs(idempotency_required=True),
+        response_model=OrderAccepted,
+        responses=error_responses(400, 409, 422, 504),
+        summary="Înregistrează o comandă (idempotent după Idempotency-Key)",
+    )
+    def create_order(
+        body: CreateOrderRequest,
+        request: Request,
+        response: Response,
+        idempotency_key: Annotated[Optional[str], Header(alias=IDEMPOTENCY_HEADER)] = None,
+    ) -> OrderAccepted:
+        key = require_idempotency_key(idempotency_key)
+        cid = correlation_id_of(request)
+        data = body.model_dump()
+        try:
+            record, created = repo.create_or_get(key, request_hash(data), data["amountCents"], data["currency"], cid)
+        except IdempotencyConflict:
+            raise ApiError(409, "IDEMPOTENCY_KEY_REUSED", "cheia a fost folosită pentru o altă comandă") from None
+        if not created:
+            response.headers[REPLAYED_HEADER] = "true"
+        log.event("order_accepted" if created else "order_replayed", correlation_id=record.correlation_id,
+                  message_id=record.message_id, request_id=key, result=record.order_id)
+        # Publicare imediată, best effort. Dacă eșuează, evenimentul rămâne în outbox pentru worker.
+        relay_outbox(repo, producer, log, message_id=record.message_id)
+        response.headers["Location"] = f"/v1/orders/{record.order_id}"
+        return OrderAccepted(orderId=record.order_id, status="accepted", amountCents=record.amount_cents,
+                             currency=record.currency, correlationId=record.correlation_id,
+                             createdAt=record.created_at)
+
+    @app.get(
+        "/v1/orders/{order_id}",
+        response_model=OrderView,
+        responses=error_responses(404, 422),
+        summary="Starea unei comenzi",
+    )
+    def get_order(order_id: str) -> OrderView:
+        record = repo.get(order_id)
+        if record is None:
+            raise ApiError(404, "ORDER_NOT_FOUND", "comanda nu există")
+        return _view(record, repo, broker)
+
+    return app
+
+
+def _view(record: OrderRecord, repo: OrderRepository, broker: Broker) -> OrderView:
+    payment = repo.payment_result(record.order_id)
+    info = None
+    if payment is not None:
+        status = "paid" if payment["status"] == "captured" else "declined"
+        info = PaymentInfo(status=payment["status"], paymentId=payment["payment_id"])
+    else:
+        status = "accepted"
+        try:
+            message = broker.status_of(record.message_id)
+        except Exception:  # noqa: BLE001 - fallback: fără broker, raportăm starea sigură din baza locală
+            message = None
+        if message is not None and message["status"] == "dead":
+            status = "payment_failed" if message["last_error"] == "PAYMENT_REJECTED" else "needs_reconciliation"
+    return OrderView(orderId=record.order_id, status=status, amountCents=record.amount_cents,
+                     currency=record.currency, createdAt=record.created_at, payment=info)
+
+
+def create_app_from_env() -> FastAPI:
+    from .config import load_settings
+
+    s = load_settings()
+    broker = Broker(s.broker_db, visibility_timeout_s=s.visibility_timeout_s, max_attempts=s.max_attempts,
+                    base_backoff_s=s.base_backoff_s, max_backoff_s=s.max_backoff_s)
+    return create_order_app(OrderRepository(s.orders_db), broker)
+
+
+def main() -> None:  # pragma: no cover - punct de intrare
+    import os
+
+    import uvicorn
+
+    from .config import load_settings
+
+    s = load_settings()
+    for path in (s.orders_db, s.broker_db):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    uvicorn.run(create_app_from_env(), host=s.bind_host, port=s.order_api_port, access_log=False)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

@@ -1,2 +1,3 @@
-# Doar dependențele de dezvoltare/test. Increment 1 folosește biblioteca standard Python 3.11+.
+# Dependențele de dezvoltare/test. Include dependențele de rulare.
+-r requirements.txt
 pytest>=8

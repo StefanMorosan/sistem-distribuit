@@ -1,0 +1,124 @@
+# Dovezi increment 2 — RPC, contracte și integrare
+Politica RPC: RetryPolicy(max_attempts=3, attempt_timeout_s=0.5, base_backoff_s=0.1, max_backoff_s=0.2), deadline worker=4.0 s
+
+## Scenariul A — răspunsul plății se pierde după commit (cheie de idempotență stabilă)
+
+{"timestamp": "2026-11-26T14:09:32.948Z", "level": "INFO", "component": "order-api", "event": "order_accepted", "correlationId": "corr-A", "messageId": "ccbbb796-529b-55d3-8bd4-58ed2b952c83", "requestId": "client-A", "result": "ORD-a6ff4b6572cc", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:32.949Z", "level": "INFO", "component": "order-api", "event": "message_published", "correlationId": "corr-A", "messageId": "ccbbb796-529b-55d3-8bd4-58ed2b952c83", "requestId": null, "result": "inserted", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:32.951Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-A", "messageId": null, "requestId": "client-A", "result": "202", "durationMs": 7.05, "errorCode": null, "method": "POST", "path": "/v1/orders", "httpStatus": 202, "replayed": false}
+POST /v1/orders -> 202, orderId=ORD-a6ff4b6572cc
+{"timestamp": "2026-11-26T14:09:32.954Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-517fba14-e0b9-4dc3-9fa5-4c6f3352fa55", "messageId": null, "requestId": null, "result": "200", "durationMs": 1.48, "errorCode": null, "method": "GET", "path": "/v1/orders/ORD-a6ff4b6572cc", "httpStatus": 200, "replayed": false}
+- Stare inițială: comanda=accepted, mesaj=ready (attempts=0, last_error=None), plăți_efectuate=0
+Acțiune: Payment Service face commit, apoi întârzie răspunsul 2,0 s; timeout-ul încercării este 0,5 s.
+{"timestamp": "2026-11-26T14:09:32.961Z", "level": "INFO", "component": "payment-service", "event": "payment_processed", "correlationId": "corr-A", "messageId": null, "requestId": "pay-ORD-a6ff4b6572cc", "result": "captured", "durationMs": 2.92, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:33.457Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-A", "messageId": null, "requestId": "pay-ORD-a6ff4b6572cc", "result": "retry", "durationMs": 501.58, "errorCode": "PAYMENT_TIMEOUT", "attempt": 1, "outcomeKnown": false}
+{"timestamp": "2026-11-26T14:09:33.493Z", "level": "INFO", "component": "payment-service", "event": "payment_replayed", "correlationId": "corr-A", "messageId": null, "requestId": "pay-ORD-a6ff4b6572cc", "result": "captured", "durationMs": 0.68, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:33.494Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-A", "messageId": null, "requestId": "pay-ORD-a6ff4b6572cc", "result": "201", "durationMs": 2.2, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 201, "replayed": true}
+{"timestamp": "2026-11-26T14:09:33.494Z", "level": "INFO", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-A", "messageId": null, "requestId": "pay-ORD-a6ff4b6572cc", "result": "captured", "durationMs": 4.42, "errorCode": null, "attempt": 2, "replayed": true}
+{"timestamp": "2026-11-26T14:09:33.497Z", "level": "INFO", "component": "payment-worker", "event": "message_processed", "correlationId": "corr-A", "messageId": "ccbbb796-529b-55d3-8bd4-58ed2b952c83", "requestId": null, "result": "applied:attempt=1", "durationMs": 541.19, "errorCode": null}
+Rezultat worker: applied în 0.54 s
+{"timestamp": "2026-11-26T14:09:33.499Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-100ce904-dc0e-4d24-a08b-8fd9b2f16820", "messageId": null, "requestId": null, "result": "200", "durationMs": 1.22, "errorCode": null, "method": "GET", "path": "/v1/orders/ORD-a6ff4b6572cc", "httpStatus": 200, "replayed": false}
+- Stare finală: comanda=paid, mesaj=acked (attempts=1, last_error=None), plăți_efectuate=1
+{"timestamp": "2026-11-26T14:09:34.962Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-A", "messageId": null, "requestId": "pay-ORD-a6ff4b6572cc", "result": "201", "durationMs": 2005.48, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 201, "replayed": false}
+
+## Scenariul B — același eșec, client fără cheie stabilă (comparație)
+
+Acțiune: clientul naiv generează o cheie nouă la fiecare încercare.
+{"timestamp": "2026-11-26T14:09:35.048Z", "level": "INFO", "component": "payment-service", "event": "payment_processed", "correlationId": "corr-B", "messageId": null, "requestId": "5699dc1a-8c4f-454c-a6ba-f8a2ba24cb03", "result": "captured", "durationMs": 3.19, "errorCode": null}
+Încercarea 1: timeout (răspuns pierdut)
+{"timestamp": "2026-11-26T14:09:35.550Z", "level": "INFO", "component": "payment-service", "event": "payment_processed", "correlationId": "corr-B", "messageId": null, "requestId": "35942ae1-9387-43e4-af1b-eae2dbf19133", "result": "captured", "durationMs": 3.27, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:35.551Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-B", "messageId": null, "requestId": "35942ae1-9387-43e4-af1b-eae2dbf19133", "result": "201", "durationMs": 4.71, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 201, "replayed": false}
+Încercarea 2: 201
+{"timestamp": "2026-11-26T14:09:37.049Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-B", "messageId": null, "requestId": "5699dc1a-8c4f-454c-a6ba-f8a2ba24cb03", "result": "201", "durationMs": 2005.36, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 201, "replayed": false}
+- Stare finală: plăți_efectuate_pentru_ORD-naive=2
+
+## Scenariul C — dependență lentă: deadline-ul expiră înainte de commit
+
+{"timestamp": "2026-11-26T14:09:38.077Z", "level": "INFO", "component": "order-api", "event": "order_accepted", "correlationId": "corr-C", "messageId": "75b127ca-5027-5df0-a07f-e8ab427ba3d3", "requestId": "client-C", "result": "ORD-3d286cd6e73d", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:38.077Z", "level": "INFO", "component": "order-api", "event": "message_published", "correlationId": "corr-C", "messageId": "75b127ca-5027-5df0-a07f-e8ab427ba3d3", "requestId": null, "result": "inserted", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:38.079Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-C", "messageId": null, "requestId": "client-C", "result": "202", "durationMs": 6.05, "errorCode": null, "method": "POST", "path": "/v1/orders", "httpStatus": 202, "replayed": false}
+POST /v1/orders -> 202, orderId=ORD-3d286cd6e73d
+Acțiune: Payment Service procesează 1,5 s înainte de commit; bugetul worker-ului este 0,6 s.
+{"timestamp": "2026-11-26T14:09:38.583Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-C", "messageId": null, "requestId": "pay-ORD-3d286cd6e73d", "result": "retry", "durationMs": 501.57, "errorCode": "PAYMENT_TIMEOUT", "attempt": 1, "outcomeKnown": false}
+{"timestamp": "2026-11-26T14:09:38.619Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-C", "messageId": null, "requestId": "pay-ORD-3d286cd6e73d", "result": "409", "durationMs": 2.08, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 409, "replayed": false}
+{"timestamp": "2026-11-26T14:09:38.620Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-C", "messageId": null, "requestId": "pay-ORD-3d286cd6e73d", "result": "retry", "durationMs": 4.59, "errorCode": "IDEMPOTENCY_KEY_IN_PROGRESS", "attempt": 2, "outcomeKnown": false}
+{"timestamp": "2026-11-26T14:09:38.650Z", "level": "WARNING", "component": "payment-client", "event": "rpc_reconciliation", "correlationId": "corr-C", "messageId": null, "requestId": "pay-ORD-3d286cd6e73d", "result": "unknown", "durationMs": null, "errorCode": "DEADLINE_EXCEEDED"}
+{"timestamp": "2026-11-26T14:09:38.651Z", "level": "WARNING", "component": "payment-worker", "event": "effect_failed_transient", "correlationId": "corr-C", "messageId": "75b127ca-5027-5df0-a07f-e8ab427ba3d3", "requestId": null, "result": "retry_scheduled:retry", "durationMs": 570.58, "errorCode": "PAYMENT_OUTCOME_UNKNOWN"}
+Rezultat worker: retry_scheduled
+{"timestamp": "2026-11-26T14:09:39.589Z", "level": "WARNING", "component": "payment-service", "event": "payment_aborted", "correlationId": "corr-C", "messageId": null, "requestId": "pay-ORD-3d286cd6e73d", "result": "not_executed", "durationMs": 1505.77, "errorCode": "DEADLINE_EXCEEDED"}
+{"timestamp": "2026-11-26T14:09:39.589Z", "level": "ERROR", "component": "payment-service", "event": "http_request", "correlationId": "corr-C", "messageId": null, "requestId": "pay-ORD-3d286cd6e73d", "result": "504", "durationMs": 1507.38, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 504, "replayed": false}
+{"timestamp": "2026-11-26T14:09:39.854Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-60a77e18-27d1-4db8-ae59-df7b3e3ed044", "messageId": null, "requestId": null, "result": "200", "durationMs": 1.93, "errorCode": null, "method": "GET", "path": "/v1/orders/ORD-3d286cd6e73d", "httpStatus": 200, "replayed": false}
+- După prima livrare: comanda=accepted, mesaj=ready (attempts=1, last_error=PAYMENT_OUTCOME_UNKNOWN), plăți_efectuate=0
+Recuperare: broker-ul redă mesajul după backoff; serviciul răspunde normal.
+{"timestamp": "2026-11-26T14:09:39.862Z", "level": "INFO", "component": "payment-service", "event": "payment_processed", "correlationId": "corr-C", "messageId": null, "requestId": "pay-ORD-3d286cd6e73d", "result": "captured", "durationMs": 3.24, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:39.863Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-C", "messageId": null, "requestId": "pay-ORD-3d286cd6e73d", "result": "201", "durationMs": 4.69, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 201, "replayed": false}
+{"timestamp": "2026-11-26T14:09:39.864Z", "level": "INFO", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-C", "messageId": null, "requestId": "pay-ORD-3d286cd6e73d", "result": "captured", "durationMs": 6.31, "errorCode": null, "attempt": 1, "replayed": false}
+{"timestamp": "2026-11-26T14:09:39.866Z", "level": "INFO", "component": "payment-worker", "event": "message_processed", "correlationId": "corr-C", "messageId": "75b127ca-5027-5df0-a07f-e8ab427ba3d3", "requestId": null, "result": "applied:attempt=2", "durationMs": 8.83, "errorCode": null}
+Rezultat worker: applied
+{"timestamp": "2026-11-26T14:09:39.868Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-97949c86-6354-4e80-926a-ce50a7058c94", "messageId": null, "requestId": null, "result": "200", "durationMs": 1.32, "errorCode": null, "method": "GET", "path": "/v1/orders/ORD-3d286cd6e73d", "httpStatus": 200, "replayed": false}
+- Stare finală: comanda=paid, mesaj=acked (attempts=2, last_error=PAYMENT_OUTCOME_UNKNOWN), plăți_efectuate=1
+
+## Scenariul D — serviciul de plăți indisponibil (503) pe toată durata primei livrări
+
+{"timestamp": "2026-11-26T14:09:40.295Z", "level": "INFO", "component": "order-api", "event": "order_accepted", "correlationId": "corr-D", "messageId": "9b58e4d6-1b45-5e38-9210-1bc3598ca26d", "requestId": "client-D", "result": "ORD-86f224649cb7", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:40.296Z", "level": "INFO", "component": "order-api", "event": "message_published", "correlationId": "corr-D", "messageId": "9b58e4d6-1b45-5e38-9210-1bc3598ca26d", "requestId": null, "result": "inserted", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:40.298Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-D", "messageId": null, "requestId": "client-D", "result": "202", "durationMs": 5.5, "errorCode": null, "method": "POST", "path": "/v1/orders", "httpStatus": 202, "replayed": false}
+POST /v1/orders -> 202, orderId=ORD-86f224649cb7
+Acțiune: următoarele 4 cereri primesc 503 SERVICE_UNAVAILABLE.
+{"timestamp": "2026-11-26T14:09:40.302Z", "level": "ERROR", "component": "payment-service", "event": "http_request", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "503", "durationMs": 1.65, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 503, "replayed": false}
+{"timestamp": "2026-11-26T14:09:40.303Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "retry", "durationMs": 3.43, "errorCode": "SERVICE_UNAVAILABLE", "attempt": 1, "outcomeKnown": true}
+{"timestamp": "2026-11-26T14:09:40.337Z", "level": "ERROR", "component": "payment-service", "event": "http_request", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "503", "durationMs": 0.85, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 503, "replayed": false}
+{"timestamp": "2026-11-26T14:09:40.338Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "retry", "durationMs": 2.25, "errorCode": "SERVICE_UNAVAILABLE", "attempt": 2, "outcomeKnown": true}
+{"timestamp": "2026-11-26T14:09:40.370Z", "level": "ERROR", "component": "payment-service", "event": "http_request", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "503", "durationMs": 0.88, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 503, "replayed": false}
+{"timestamp": "2026-11-26T14:09:40.371Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "exhausted", "durationMs": 2.83, "errorCode": "SERVICE_UNAVAILABLE", "attempt": 3, "outcomeKnown": true}
+{"timestamp": "2026-11-26T14:09:40.372Z", "level": "WARNING", "component": "payment-worker", "event": "effect_failed_transient", "correlationId": "corr-D", "messageId": "9b58e4d6-1b45-5e38-9210-1bc3598ca26d", "requestId": null, "result": "retry_scheduled:retry", "durationMs": 72.46, "errorCode": "PAYMENT_SERVICE_UNAVAILABLE"}
+Rezultat worker (livrarea 1): retry_scheduled
+{"timestamp": "2026-11-26T14:09:40.374Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-db132e6d-400e-435a-bc7b-17044775d9a6", "messageId": null, "requestId": null, "result": "200", "durationMs": 1.69, "errorCode": null, "method": "GET", "path": "/v1/orders/ORD-86f224649cb7", "httpStatus": 200, "replayed": false}
+- După livrarea 1: comanda=accepted, mesaj=ready (attempts=1, last_error=PAYMENT_SERVICE_UNAVAILABLE), plăți_efectuate=0
+{"timestamp": "2026-11-26T14:09:40.377Z", "level": "ERROR", "component": "payment-service", "event": "http_request", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "503", "durationMs": 0.78, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 503, "replayed": false}
+{"timestamp": "2026-11-26T14:09:40.378Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "retry", "durationMs": 2.08, "errorCode": "SERVICE_UNAVAILABLE", "attempt": 1, "outcomeKnown": true}
+{"timestamp": "2026-11-26T14:09:40.447Z", "level": "INFO", "component": "payment-service", "event": "payment_processed", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "captured", "durationMs": 3.11, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:40.448Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "201", "durationMs": 4.11, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 201, "replayed": false}
+{"timestamp": "2026-11-26T14:09:40.449Z", "level": "INFO", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-D", "messageId": null, "requestId": "pay-ORD-86f224649cb7", "result": "captured", "durationMs": 5.54, "errorCode": null, "attempt": 2, "replayed": false}
+{"timestamp": "2026-11-26T14:09:40.450Z", "level": "INFO", "component": "payment-worker", "event": "message_processed", "correlationId": "corr-D", "messageId": "9b58e4d6-1b45-5e38-9210-1bc3598ca26d", "requestId": null, "result": "applied:attempt=2", "durationMs": 75.01, "errorCode": null}
+Rezultat worker (livrarea 2): applied
+{"timestamp": "2026-11-26T14:09:40.452Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-8927845f-0e9b-43f0-95f1-532c94b4236c", "messageId": null, "requestId": null, "result": "200", "durationMs": 1.21, "errorCode": null, "method": "GET", "path": "/v1/orders/ORD-86f224649cb7", "httpStatus": 200, "replayed": false}
+- Stare finală: comanda=paid, mesaj=acked (attempts=2, last_error=PAYMENT_SERVICE_UNAVAILABLE), plăți_efectuate=1
+
+## Scenariul E — toate răspunsurile POST pierdute: fallback prin reconciliere (GET)
+
+{"timestamp": "2026-11-26T14:09:40.816Z", "level": "INFO", "component": "order-api", "event": "order_accepted", "correlationId": "corr-E", "messageId": "d7e6d7fd-d631-5e4f-9e1d-40175cb6b0e8", "requestId": "client-E", "result": "ORD-7c92925b2d26", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:40.817Z", "level": "INFO", "component": "order-api", "event": "message_published", "correlationId": "corr-E", "messageId": "d7e6d7fd-d631-5e4f-9e1d-40175cb6b0e8", "requestId": null, "result": "inserted", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:40.818Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-E", "messageId": null, "requestId": "client-E", "result": "202", "durationMs": 5.88, "errorCode": null, "method": "POST", "path": "/v1/orders", "httpStatus": 202, "replayed": false}
+POST /v1/orders -> 202, orderId=ORD-7c92925b2d26
+Acțiune: primele 3 răspunsuri POST sunt întârziate 1,0 s (> timeout 0,5 s).
+{"timestamp": "2026-11-26T14:09:40.825Z", "level": "INFO", "component": "payment-service", "event": "payment_processed", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "captured", "durationMs": 3.12, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:41.322Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "retry", "durationMs": 501.48, "errorCode": "PAYMENT_TIMEOUT", "attempt": 1, "outcomeKnown": false}
+{"timestamp": "2026-11-26T14:09:41.359Z", "level": "INFO", "component": "payment-service", "event": "payment_replayed", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "captured", "durationMs": 0.9, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:41.826Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "201", "durationMs": 1005.0, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 201, "replayed": false}
+{"timestamp": "2026-11-26T14:09:41.857Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "retry", "durationMs": 502.17, "errorCode": "PAYMENT_TIMEOUT", "attempt": 2, "outcomeKnown": false}
+{"timestamp": "2026-11-26T14:09:41.890Z", "level": "INFO", "component": "payment-service", "event": "payment_replayed", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "captured", "durationMs": 0.78, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:42.359Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "201", "durationMs": 1003.18, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 201, "replayed": true}
+{"timestamp": "2026-11-26T14:09:42.389Z", "level": "WARNING", "component": "payment-client", "event": "rpc_attempt", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "exhausted", "durationMs": 501.77, "errorCode": "PAYMENT_TIMEOUT", "attempt": 3, "outcomeKnown": false}
+{"timestamp": "2026-11-26T14:09:42.392Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-E", "messageId": null, "requestId": null, "result": "200", "durationMs": 1.47, "errorCode": null, "method": "GET", "path": "/v1/payments/pay-ORD-7c92925b2d26", "httpStatus": 200, "replayed": false}
+{"timestamp": "2026-11-26T14:09:42.393Z", "level": "INFO", "component": "payment-client", "event": "rpc_reconciliation", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "captured", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:42.395Z", "level": "INFO", "component": "payment-worker", "event": "message_processed", "correlationId": "corr-E", "messageId": "d7e6d7fd-d631-5e4f-9e1d-40175cb6b0e8", "requestId": null, "result": "applied:attempt=1", "durationMs": 1574.98, "errorCode": null}
+Rezultat worker: applied
+Încercări POST: 3; reconciliere prin GET: da -> captured
+{"timestamp": "2026-11-26T14:09:42.397Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-24a01a91-9b26-40ce-a3d4-bd2956beeccd", "messageId": null, "requestId": null, "result": "200", "durationMs": 1.76, "errorCode": null, "method": "GET", "path": "/v1/orders/ORD-7c92925b2d26", "httpStatus": 200, "replayed": false}
+- Stare finală: comanda=paid, mesaj=acked (attempts=1, last_error=None), plăți_efectuate=1
+{"timestamp": "2026-11-26T14:09:42.891Z", "level": "INFO", "component": "payment-service", "event": "http_request", "correlationId": "corr-E", "messageId": null, "requestId": "pay-ORD-7c92925b2d26", "result": "201", "durationMs": 1002.43, "errorCode": null, "method": "POST", "path": "/v1/payments", "httpStatus": 201, "replayed": true}
+
+## Scenariul F — clientul extern pierde răspunsul la POST /v1/orders și repetă cererea
+
+{"timestamp": "2026-11-26T14:09:43.862Z", "level": "INFO", "component": "order-api", "event": "order_accepted", "correlationId": "corr-F", "messageId": "bdb95780-2bda-59a7-8c8e-2ce24e093d55", "requestId": "client-F", "result": "ORD-55a4151f8746", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:43.863Z", "level": "INFO", "component": "order-api", "event": "message_published", "correlationId": "corr-F", "messageId": "bdb95780-2bda-59a7-8c8e-2ce24e093d55", "requestId": null, "result": "inserted", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:43.865Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-F", "messageId": null, "requestId": "client-F", "result": "202", "durationMs": 6.22, "errorCode": null, "method": "POST", "path": "/v1/orders", "httpStatus": 202, "replayed": false}
+POST /v1/orders -> 202, orderId=ORD-55a4151f8746
+Acțiune: clientul nu a primit răspunsul și retrimite cu același Idempotency-Key.
+{"timestamp": "2026-11-26T14:09:43.868Z", "level": "INFO", "component": "order-api", "event": "order_replayed", "correlationId": "corr-F", "messageId": "bdb95780-2bda-59a7-8c8e-2ce24e093d55", "requestId": "client-F", "result": "ORD-55a4151f8746", "durationMs": null, "errorCode": null}
+{"timestamp": "2026-11-26T14:09:43.869Z", "level": "INFO", "component": "order-api", "event": "http_request", "correlationId": "corr-F-retry", "messageId": null, "requestId": "client-F", "result": "202", "durationMs": 2.15, "errorCode": null, "method": "POST", "path": "/v1/orders", "httpStatus": 202, "replayed": true}
+POST repetat -> 202, orderId=ORD-55a4151f8746, Idempotent-Replayed=true, correlationId=corr-F
+- Stare finală: aceeași comandă=True, evenimente_în_broker=1
+
+Gata.

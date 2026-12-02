@@ -34,6 +34,14 @@ Câmpurile necunoscute sunt **ignorate**. Un consumator v1 acceptă mesaje v1 ca
 |---------------|--------|-------------------|
 | `orderId`     | string | nevid             |
 | `amountCents` | int    | nu poate fi negativ |
+| `currency`    | string | **opțional**, adăugat în increment 2; lipsă = `"MDL"` |
+
+### Evoluție în increment 2 (compatibilă, rămâne `schemaVersion` 1)
+
+- Producătorul (Order Service, prin outbox) adaugă `payload.currency`.
+- Consumatorii din increment 1 îl ignoră: `validate` verifică doar câmpurile obligatorii (`test_v1_consumer_accepts_payload_with_new_optional_currency`).
+- Worker-ul de plăți acceptă și mesaje fără `currency`, produse de codul din increment 1, și folosește `"MDL"` (`test_worker_accepts_lab1_message_without_currency`).
+- `messageId` pentru `order.submitted` este derivat din `orderId` (UUID v5), deci republicarea din outbox nu creează mesaje noi.
 
 ## Semantica erorilor (face parte din contract)
 

@@ -3,6 +3,11 @@
 Ordinea este: lease -> validare -> efect (cu cheie messageId) -> ACK.
 Dacă procesul cade după efect și înainte de ACK, broker-ul redă mesajul după visibility timeout.
 Cheia de idempotență din tabela efectului face ca redarea să nu producă un al doilea efect.
+
+Increment 2: efectul poate fi și un apel la distanță (vezi payment_worker.PaymentEffect). Un efect
+semnalează explicit natura eșecului:
+- TransientEffectError: rezultatul poate apărea la o încercare ulterioară -> NACK tranzitoriu (retry cu backoff);
+- PermanentEffectError: retry-ul nu poate schimba rezultatul -> dead letter imediat.
 """
 
 from __future__ import annotations
@@ -16,6 +21,22 @@ from typing import Callable, Optional
 from .broker import Broker
 from .contracts import ContractError, validate
 from .logs import StructuredLogger
+
+
+class TransientEffectError(Exception):
+    """Efectul nu a putut fi confirmat acum, dar poate reuși mai târziu (de ex. serviciul extern indisponibil)."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+
+
+class PermanentEffectError(Exception):
+    """Efectul a fost respins definitiv (de ex. contract încălcat de serviciul extern). Fără retry."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
 
 
 class Outcome(str, enum.Enum):
@@ -122,15 +143,22 @@ def process_one(
 
     try:
         applied = store.apply_once(message)
-    except sqlite3.OperationalError:
-        verdict = broker.nack(mid, attempt, "EFFECT_TEMPORARILY_UNAVAILABLE", transient=True)
+    except (sqlite3.OperationalError, TransientEffectError) as exc:
+        code = getattr(exc, "code", "EFFECT_TEMPORARILY_UNAVAILABLE")
+        verdict = broker.nack(mid, attempt, code, transient=True)
         outcome = Outcome.RETRY if verdict == "retry" else Outcome.REJECTED
         logger.event(
             "effect_failed_transient", level="WARNING", correlation_id=cid, message_id=mid,
-            result=f"{outcome.value}:{verdict}", duration_ms=elapsed(),
-            error_code="EFFECT_TEMPORARILY_UNAVAILABLE",
+            result=f"{outcome.value}:{verdict}", duration_ms=elapsed(), error_code=code,
         )
         return outcome
+    except PermanentEffectError as exc:
+        verdict = broker.nack(mid, attempt, exc.code, transient=False)
+        logger.event(
+            "effect_failed_permanent", level="ERROR", correlation_id=cid, message_id=mid,
+            result=f"{Outcome.REJECTED.value}:{verdict}", duration_ms=elapsed(), error_code=exc.code,
+        )
+        return Outcome.REJECTED
 
     if after_effect is not None:
         after_effect(message)
