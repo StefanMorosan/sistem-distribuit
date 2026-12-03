@@ -6,10 +6,15 @@ GET  /v1/orders/{orderId} -> starea comenzii, inclusiv rezultatul plății.
 Răspunsul 202 înseamnă „comanda există și evenimentul ei va fi publicat”, nu „plata s-a efectuat”.
 Dacă broker-ul este indisponibil la POST, comanda rămâne în outbox și răspunsul este tot 202:
 promisiunea făcută clientului este susținută de tranzacția locală, nu de broker.
+
+Increment 3: GET întoarce `Cache-Control: max-age=N`, cu N ales după stare (TTL după stare). Stările
+finale primesc un TTL lung, cele intermediare unul scurt. Gateway-ul respectă acest antet.
 """
 
 from __future__ import annotations
 
+import time
+from dataclasses import dataclass
 from typing import Annotated, Literal, Optional
 
 from fastapi import FastAPI, Header, Request, Response
@@ -31,7 +36,13 @@ from .logs import StructuredLogger
 from .order_service import IdempotencyConflict, OrderRecord, OrderRepository, relay_outbox
 from .producer import Producer
 
-API_VERSION = "1.0.0"
+API_VERSION = "1.1.0"
+
+# TTL după stare. O stare finală nu se mai schimbă prin fluxul automat; `needs_reconciliation` poate deveni
+# `paid` după o reconciliere manuală, deci rămâne cu TTL scurt.
+FINAL_STATUSES = frozenset({"paid", "declined", "payment_failed"})
+FINAL_MAX_AGE_S = 300
+PENDING_MAX_AGE_S = 2
 
 OrderStatus = Literal["accepted", "paid", "declined", "payment_failed", "needs_reconciliation"]
 
@@ -68,13 +79,29 @@ class OrderView(BaseModel):
     payment: Optional[PaymentInfo] = None
 
 
-def create_order_app(repo: OrderRepository, broker: Broker, *, logger: Optional[StructuredLogger] = None) -> FastAPI:
+@dataclass
+class OrderFaults:
+    """Latență injectată în GET, doar pentru demonstrațiile sub încărcare (SDS_FAULT_LATENCY_MS, implicit 0).
+    `time.sleep` ocupă un fir din threadpool, ca o bază de date lentă: sub încărcare, firele se epuizează
+    și cererile încep să stea la coadă, adică exact saturarea pe care o observăm în măsurători."""
+
+    latency_s: float = 0.0
+
+    def before_read(self) -> None:
+        if self.latency_s > 0:
+            time.sleep(self.latency_s)
+
+
+def create_order_app(repo: OrderRepository, broker: Broker, *, logger: Optional[StructuredLogger] = None,
+                     faults: Optional[OrderFaults] = None) -> FastAPI:
     log = logger or StructuredLogger("order-api")
+    faults = faults or OrderFaults()
     producer = Producer(broker, log)
     app = FastAPI(title="Order API", version=API_VERSION,
                   description="Punctul de intrare al sistemului. Contract: contracts/order-api.v1.md")
     app.state.repo = repo
     app.state.broker = broker
+    app.state.faults = faults
     install_http_common(app, log)
 
     @app.post(
@@ -115,11 +142,15 @@ def create_order_app(repo: OrderRepository, broker: Broker, *, logger: Optional[
         responses=error_responses(404, 422),
         summary="Starea unei comenzi",
     )
-    def get_order(order_id: str) -> OrderView:
+    def get_order(order_id: str, response: Response) -> OrderView:
+        faults.before_read()
         record = repo.get(order_id)
         if record is None:
             raise ApiError(404, "ORDER_NOT_FOUND", "comanda nu există")
-        return _view(record, repo, broker)
+        view = _view(record, repo, broker)
+        max_age = FINAL_MAX_AGE_S if view.status in FINAL_STATUSES else PENDING_MAX_AGE_S
+        response.headers["Cache-Control"] = f"max-age={max_age}"
+        return view
 
     return app
 
@@ -148,7 +179,10 @@ def create_app_from_env() -> FastAPI:
     s = load_settings()
     broker = Broker(s.broker_db, visibility_timeout_s=s.visibility_timeout_s, max_attempts=s.max_attempts,
                     base_backoff_s=s.base_backoff_s, max_backoff_s=s.max_backoff_s)
-    return create_order_app(OrderRepository(s.orders_db), broker)
+    import os
+
+    faults = OrderFaults(latency_s=float(os.environ.get("SDS_FAULT_LATENCY_MS", "0")) / 1000)
+    return create_order_app(OrderRepository(s.orders_db), broker, faults=faults)
 
 
 def main() -> None:  # pragma: no cover - punct de intrare
@@ -156,7 +190,9 @@ def main() -> None:  # pragma: no cover - punct de intrare
 
     import uvicorn
 
-    from .config import load_settings
+    from .config import apply_env_file, load_settings
+
+    apply_env_file()
 
     s = load_settings()
     for path in (s.orders_db, s.broker_db):

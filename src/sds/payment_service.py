@@ -328,7 +328,9 @@ def main() -> None:  # pragma: no cover - punct de intrare
 
     import uvicorn
 
-    from .config import load_settings
+    from .config import apply_env_file, load_settings
+
+    apply_env_file()
 
     s = load_settings()
     os.makedirs(os.path.dirname(s.payment_db) or ".", exist_ok=True)

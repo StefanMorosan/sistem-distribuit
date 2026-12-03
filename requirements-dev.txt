@@ -1,3 +1,4 @@
 # Dependențele de dezvoltare/test. Include dependențele de rulare.
 -r requirements.txt
 pytest>=8
+fakeredis==2.41.0

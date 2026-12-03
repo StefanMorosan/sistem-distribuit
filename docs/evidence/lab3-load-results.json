@@ -1,0 +1,966 @@
+{
+  "generatedAt": "2026-12-02T19:17:54Z",
+  "durationS": 8.0,
+  "results": [
+    {
+      "experiment": "baseline",
+      "title": "Referință: 2 instanțe sănătoase, fără cache",
+      "protections": true,
+      "cache": false,
+      "requests": 3894,
+      "throughputRps": 486.8,
+      "successRate": 100.0,
+      "errors": {},
+      "latencyAllMs": {
+        "count": 3894,
+        "p50": 15.7,
+        "p95": 25.1,
+        "p99": 33.2,
+        "max": 77.7,
+        "mean": 16.4
+      },
+      "latencySuccessMs": {
+        "count": 3894,
+        "p50": 15.7,
+        "p95": 25.1,
+        "p99": 33.2,
+        "max": 77.7,
+        "mean": 16.4
+      },
+      "cacheHitRatio": null,
+      "timeline": {
+        "0": {
+          "ok": 473,
+          "err": 0
+        },
+        "1": {
+          "ok": 498,
+          "err": 0
+        },
+        "2": {
+          "ok": 462,
+          "err": 0
+        },
+        "3": {
+          "ok": 494,
+          "err": 0
+        },
+        "4": {
+          "ok": 507,
+          "err": 0
+        },
+        "5": {
+          "ok": 475,
+          "err": 0
+        },
+        "6": {
+          "ok": 489,
+          "err": 0
+        },
+        "7": {
+          "ok": 496,
+          "err": 0
+        }
+      },
+      "gateway": {
+        "backends": [
+          {
+            "name": "b1",
+            "url": "http://127.0.0.1:33725",
+            "inFlight": 0,
+            "requests": 1960,
+            "failures": 0,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 20,
+              "recentFailures": 0,
+              "rejected": 0
+            }
+          },
+          {
+            "name": "b2",
+            "url": "http://127.0.0.1:57659",
+            "inFlight": 0,
+            "requests": 1935,
+            "failures": 0,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 20,
+              "recentFailures": 0,
+              "rejected": 0
+            }
+          }
+        ],
+        "limiter": {
+          "limit": 200,
+          "inFlight": 0,
+          "rejected": 0
+        },
+        "cache": null,
+        "config": {
+          "balancing": "least_outstanding",
+          "attemptTimeoutS": 0.5,
+          "maxAttempts": 2,
+          "breaker": true
+        }
+      },
+      "concurrency": 8,
+      "breakerTransitions": []
+    },
+    {
+      "experiment": "cache",
+      "title": "2 instanțe sănătoase, cu cache Redis",
+      "protections": true,
+      "cache": true,
+      "requests": 7458,
+      "throughputRps": 932.2,
+      "successRate": 100.0,
+      "errors": {},
+      "latencyAllMs": {
+        "count": 7458,
+        "p50": 7.3,
+        "p95": 18.1,
+        "p99": 26.4,
+        "max": 56.2,
+        "mean": 8.6
+      },
+      "latencySuccessMs": {
+        "count": 7458,
+        "p50": 7.3,
+        "p95": 18.1,
+        "p99": 26.4,
+        "max": 56.2,
+        "mean": 8.6
+      },
+      "cacheHitRatio": 89.8,
+      "timeline": {
+        "0": {
+          "ok": 877,
+          "err": 0
+        },
+        "1": {
+          "ok": 946,
+          "err": 0
+        },
+        "2": {
+          "ok": 926,
+          "err": 0
+        },
+        "3": {
+          "ok": 946,
+          "err": 0
+        },
+        "4": {
+          "ok": 918,
+          "err": 0
+        },
+        "5": {
+          "ok": 929,
+          "err": 0
+        },
+        "6": {
+          "ok": 926,
+          "err": 0
+        },
+        "7": {
+          "ok": 990,
+          "err": 0
+        }
+      },
+      "gateway": {
+        "backends": [
+          {
+            "name": "b1",
+            "url": "http://127.0.0.1:52959",
+            "inFlight": 0,
+            "requests": 384,
+            "failures": 0,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 20,
+              "recentFailures": 0,
+              "rejected": 0
+            }
+          },
+          {
+            "name": "b2",
+            "url": "http://127.0.0.1:55073",
+            "inFlight": 0,
+            "requests": 378,
+            "failures": 0,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 20,
+              "recentFailures": 0,
+              "rejected": 0
+            }
+          }
+        ],
+        "limiter": {
+          "limit": 200,
+          "inFlight": 0,
+          "rejected": 0
+        },
+        "cache": {
+          "backend": "RedisCache",
+          "breaker": {
+            "state": "closed",
+            "recentCalls": 10,
+            "recentFailures": 0,
+            "rejected": 0
+          },
+          "hit": 6686,
+          "miss": 385,
+          "stale": 0,
+          "coalesced": 11,
+          "errors": 0,
+          "skipped": 0
+        },
+        "config": {
+          "balancing": "least_outstanding",
+          "attemptTimeoutS": 0.5,
+          "maxAttempts": 2,
+          "breaker": true
+        }
+      },
+      "concurrency": 8,
+      "breakerTransitions": []
+    },
+    {
+      "experiment": "slow-unprotected",
+      "title": "Instanța b1 lentă (800 ms), FĂRĂ protecții",
+      "protections": false,
+      "cache": false,
+      "requests": 168,
+      "throughputRps": 21.0,
+      "successRate": 100.0,
+      "errors": {},
+      "latencyAllMs": {
+        "count": 168,
+        "p50": 29.7,
+        "p95": 818.4,
+        "p99": 838.2,
+        "max": 838.9,
+        "mean": 390.3
+      },
+      "latencySuccessMs": {
+        "count": 168,
+        "p50": 29.7,
+        "p95": 818.4,
+        "p99": 838.2,
+        "max": 838.9,
+        "mean": 390.3
+      },
+      "cacheHitRatio": null,
+      "timeline": {
+        "0": {
+          "ok": 36,
+          "err": 0
+        },
+        "1": {
+          "ok": 16,
+          "err": 0
+        },
+        "2": {
+          "ok": 16,
+          "err": 0
+        },
+        "3": {
+          "ok": 16,
+          "err": 0
+        },
+        "4": {
+          "ok": 32,
+          "err": 0
+        },
+        "5": {
+          "ok": 16,
+          "err": 0
+        },
+        "6": {
+          "ok": 18,
+          "err": 0
+        },
+        "7": {
+          "ok": 18,
+          "err": 0
+        }
+      },
+      "gateway": {
+        "backends": [
+          {
+            "name": "b1",
+            "url": "http://127.0.0.1:52221",
+            "inFlight": 0,
+            "requests": 85,
+            "failures": 0,
+            "breaker": null
+          },
+          {
+            "name": "b2",
+            "url": "http://127.0.0.1:55907",
+            "inFlight": 0,
+            "requests": 84,
+            "failures": 0,
+            "breaker": null
+          }
+        ],
+        "limiter": {
+          "limit": 0,
+          "inFlight": 0,
+          "rejected": 0
+        },
+        "cache": null,
+        "config": {
+          "balancing": "round_robin",
+          "attemptTimeoutS": 30.0,
+          "maxAttempts": 1,
+          "breaker": false
+        }
+      },
+      "concurrency": 8,
+      "breakerTransitions": []
+    },
+    {
+      "experiment": "slow-protected",
+      "title": "Instanța b1 lentă (800 ms), cu protecții",
+      "protections": true,
+      "cache": false,
+      "requests": 3470,
+      "throughputRps": 433.8,
+      "successRate": 100.0,
+      "errors": {},
+      "latencyAllMs": {
+        "count": 3470,
+        "p50": 15.4,
+        "p95": 29.4,
+        "p99": 42.7,
+        "max": 571.6,
+        "mean": 18.4
+      },
+      "latencySuccessMs": {
+        "count": 3470,
+        "p50": 15.4,
+        "p95": 29.4,
+        "p99": 42.7,
+        "max": 571.6,
+        "mean": 18.4
+      },
+      "cacheHitRatio": null,
+      "timeline": {
+        "0": {
+          "ok": 374,
+          "err": 0
+        },
+        "1": {
+          "ok": 445,
+          "err": 0
+        },
+        "2": {
+          "ok": 464,
+          "err": 0
+        },
+        "3": {
+          "ok": 472,
+          "err": 0
+        },
+        "4": {
+          "ok": 420,
+          "err": 0
+        },
+        "5": {
+          "ok": 447,
+          "err": 0
+        },
+        "6": {
+          "ok": 444,
+          "err": 0
+        },
+        "7": {
+          "ok": 404,
+          "err": 0
+        }
+      },
+      "gateway": {
+        "backends": [
+          {
+            "name": "b1",
+            "url": "http://127.0.0.1:33349",
+            "inFlight": 0,
+            "requests": 15,
+            "failures": 14,
+            "breaker": {
+              "state": "open",
+              "recentCalls": 0,
+              "recentFailures": 0,
+              "rejected": 2768
+            }
+          },
+          {
+            "name": "b2",
+            "url": "http://127.0.0.1:57749",
+            "inFlight": 0,
+            "requests": 3470,
+            "failures": 0,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 20,
+              "recentFailures": 0,
+              "rejected": 0
+            }
+          }
+        ],
+        "limiter": {
+          "limit": 200,
+          "inFlight": 0,
+          "rejected": 0
+        },
+        "cache": null,
+        "config": {
+          "balancing": "least_outstanding",
+          "attemptTimeoutS": 0.5,
+          "maxAttempts": 2,
+          "breaker": true
+        }
+      },
+      "concurrency": 8,
+      "breakerTransitions": [
+        "closed->open (b1)",
+        "open->half_open (b1)",
+        "half_open->open (b1)"
+      ]
+    },
+    {
+      "experiment": "slow-protected-cache",
+      "title": "Instanța b1 lentă (800 ms), cu protecții și cache",
+      "protections": true,
+      "cache": true,
+      "requests": 6374,
+      "throughputRps": 796.8,
+      "successRate": 100.0,
+      "errors": {},
+      "latencyAllMs": {
+        "count": 6374,
+        "p50": 7.1,
+        "p95": 17.9,
+        "p99": 34.1,
+        "max": 560.6,
+        "mean": 10.1
+      },
+      "latencySuccessMs": {
+        "count": 6374,
+        "p50": 7.1,
+        "p95": 17.9,
+        "p99": 34.1,
+        "max": 560.6,
+        "mean": 10.1
+      },
+      "cacheHitRatio": 90.8,
+      "timeline": {
+        "0": {
+          "ok": 481,
+          "err": 0
+        },
+        "1": {
+          "ok": 893,
+          "err": 0
+        },
+        "2": {
+          "ok": 867,
+          "err": 0
+        },
+        "3": {
+          "ok": 907,
+          "err": 0
+        },
+        "4": {
+          "ok": 934,
+          "err": 0
+        },
+        "5": {
+          "ok": 922,
+          "err": 0
+        },
+        "6": {
+          "ok": 623,
+          "err": 0
+        },
+        "7": {
+          "ok": 747,
+          "err": 0
+        }
+      },
+      "gateway": {
+        "backends": [
+          {
+            "name": "b1",
+            "url": "http://127.0.0.1:36711",
+            "inFlight": 0,
+            "requests": 24,
+            "failures": 12,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 12,
+              "recentFailures": 4,
+              "rejected": 284
+            }
+          },
+          {
+            "name": "b2",
+            "url": "http://127.0.0.1:56069",
+            "inFlight": 0,
+            "requests": 577,
+            "failures": 0,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 20,
+              "recentFailures": 0,
+              "rejected": 0
+            }
+          }
+        ],
+        "limiter": {
+          "limit": 200,
+          "inFlight": 0,
+          "rejected": 0
+        },
+        "cache": {
+          "backend": "RedisCache",
+          "breaker": {
+            "state": "closed",
+            "recentCalls": 10,
+            "recentFailures": 0,
+            "rejected": 0
+          },
+          "hit": 5769,
+          "miss": 261,
+          "stale": 0,
+          "coalesced": 17,
+          "errors": 0,
+          "skipped": 0
+        },
+        "config": {
+          "balancing": "least_outstanding",
+          "attemptTimeoutS": 0.5,
+          "maxAttempts": 2,
+          "breaker": true
+        }
+      },
+      "concurrency": 8,
+      "breakerTransitions": [
+        "closed->open (b1)",
+        "open->half_open (b1)",
+        "half_open->closed (b1)"
+      ]
+    },
+    {
+      "experiment": "crash-unprotected",
+      "title": "Instanța b1 oprită în timpul testului, FĂRĂ protecții",
+      "protections": false,
+      "cache": false,
+      "requests": 1476,
+      "throughputRps": 184.5,
+      "successRate": 97.29,
+      "errors": {
+        "503": 40
+      },
+      "latencyAllMs": {
+        "count": 1476,
+        "p50": 15.9,
+        "p95": 25.9,
+        "p99": 41.9,
+        "max": 61.0,
+        "mean": 16.5
+      },
+      "latencySuccessMs": {
+        "count": 1436,
+        "p50": 16.1,
+        "p95": 26.0,
+        "p99": 41.9,
+        "max": 61.0,
+        "mean": 16.8
+      },
+      "cacheHitRatio": null,
+      "timeline": {
+        "0": {
+          "ok": 437,
+          "err": 0
+        },
+        "1": {
+          "ok": 498,
+          "err": 0
+        },
+        "2": {
+          "ok": 461,
+          "err": 0
+        },
+        "3": {
+          "ok": 8,
+          "err": 8
+        },
+        "4": {
+          "ok": 8,
+          "err": 8
+        },
+        "5": {
+          "ok": 8,
+          "err": 8
+        },
+        "6": {
+          "ok": 8,
+          "err": 8
+        },
+        "7": {
+          "ok": 8,
+          "err": 8
+        }
+      },
+      "gateway": {
+        "backends": [
+          {
+            "name": "b1",
+            "url": "http://127.0.0.1:34235",
+            "inFlight": 0,
+            "requests": 739,
+            "failures": 40,
+            "breaker": null
+          },
+          {
+            "name": "b2",
+            "url": "http://127.0.0.1:53821",
+            "inFlight": 0,
+            "requests": 738,
+            "failures": 0,
+            "breaker": null
+          }
+        ],
+        "limiter": {
+          "limit": 0,
+          "inFlight": 0,
+          "rejected": 0
+        },
+        "cache": null,
+        "config": {
+          "balancing": "round_robin",
+          "attemptTimeoutS": 30.0,
+          "maxAttempts": 1,
+          "breaker": false
+        }
+      },
+      "concurrency": 8,
+      "breakerTransitions": []
+    },
+    {
+      "experiment": "crash-protected",
+      "title": "Instanța b1 oprită în timpul testului, cu protecții",
+      "protections": true,
+      "cache": false,
+      "requests": 3775,
+      "throughputRps": 471.9,
+      "successRate": 100.0,
+      "errors": {},
+      "latencyAllMs": {
+        "count": 3775,
+        "p50": 15.9,
+        "p95": 26.9,
+        "p99": 36.9,
+        "max": 66.1,
+        "mean": 16.9
+      },
+      "latencySuccessMs": {
+        "count": 3775,
+        "p50": 15.9,
+        "p95": 26.9,
+        "p99": 36.9,
+        "max": 66.1,
+        "mean": 16.9
+      },
+      "cacheHitRatio": null,
+      "timeline": {
+        "0": {
+          "ok": 490,
+          "err": 0
+        },
+        "1": {
+          "ok": 497,
+          "err": 0
+        },
+        "2": {
+          "ok": 487,
+          "err": 0
+        },
+        "3": {
+          "ok": 437,
+          "err": 0
+        },
+        "4": {
+          "ok": 459,
+          "err": 0
+        },
+        "5": {
+          "ok": 475,
+          "err": 0
+        },
+        "6": {
+          "ok": 430,
+          "err": 0
+        },
+        "7": {
+          "ok": 500,
+          "err": 0
+        }
+      },
+      "gateway": {
+        "backends": [
+          {
+            "name": "b1",
+            "url": "http://127.0.0.1:33367",
+            "inFlight": 0,
+            "requests": 762,
+            "failures": 10,
+            "breaker": {
+              "state": "open",
+              "recentCalls": 0,
+              "recentFailures": 0,
+              "rejected": 2214
+            }
+          },
+          {
+            "name": "b2",
+            "url": "http://127.0.0.1:34699",
+            "inFlight": 0,
+            "requests": 3024,
+            "failures": 0,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 20,
+              "recentFailures": 0,
+              "rejected": 0
+            }
+          }
+        ],
+        "limiter": {
+          "limit": 200,
+          "inFlight": 0,
+          "rejected": 0
+        },
+        "cache": null,
+        "config": {
+          "balancing": "least_outstanding",
+          "attemptTimeoutS": 0.5,
+          "maxAttempts": 2,
+          "breaker": true
+        }
+      },
+      "concurrency": 8,
+      "breakerTransitions": [
+        "closed->open (b1)"
+      ]
+    },
+    {
+      "experiment": "overload-unprotected",
+      "title": "Suprasarcină: 300 utilizatori, instanțe de 300 ms, FĂRĂ protecții",
+      "protections": false,
+      "cache": false,
+      "requests": 735,
+      "throughputRps": 91.9,
+      "successRate": 99.73,
+      "errors": {
+        "503": 2
+      },
+      "latencyAllMs": {
+        "count": 735,
+        "p50": 2588.5,
+        "p95": 6239.1,
+        "p99": 6468.9,
+        "max": 6622.3,
+        "mean": 3423.4
+      },
+      "latencySuccessMs": {
+        "count": 733,
+        "p50": 2588.5,
+        "p95": 6239.1,
+        "p99": 6468.9,
+        "max": 6622.3,
+        "mean": 3425.2
+      },
+      "cacheHitRatio": null,
+      "timeline": {
+        "0": {
+          "ok": 245,
+          "err": 0
+        },
+        "1": {
+          "ok": 56,
+          "err": 0
+        },
+        "2": {
+          "ok": 108,
+          "err": 0
+        },
+        "3": {
+          "ok": 191,
+          "err": 1
+        },
+        "4": {
+          "ok": 19,
+          "err": 0
+        },
+        "5": {
+          "ok": 26,
+          "err": 0
+        },
+        "6": {
+          "ok": 39,
+          "err": 0
+        },
+        "7": {
+          "ok": 49,
+          "err": 1
+        }
+      },
+      "gateway": {
+        "backends": [
+          {
+            "name": "b1",
+            "url": "http://127.0.0.1:50953",
+            "inFlight": 0,
+            "requests": 368,
+            "failures": 1,
+            "breaker": null
+          },
+          {
+            "name": "b2",
+            "url": "http://127.0.0.1:41807",
+            "inFlight": 0,
+            "requests": 368,
+            "failures": 1,
+            "breaker": null
+          }
+        ],
+        "limiter": {
+          "limit": 0,
+          "inFlight": 0,
+          "rejected": 0
+        },
+        "cache": null,
+        "config": {
+          "balancing": "round_robin",
+          "attemptTimeoutS": 30.0,
+          "maxAttempts": 1,
+          "breaker": false
+        }
+      },
+      "concurrency": 300,
+      "breakerTransitions": []
+    },
+    {
+      "experiment": "overload-protected",
+      "title": "Suprasarcină: 300 utilizatori, instanțe de 300 ms, cu limitare (60)",
+      "protections": true,
+      "cache": false,
+      "requests": 2637,
+      "throughputRps": 329.6,
+      "successRate": 45.51,
+      "errors": {
+        "503": 1436,
+        "504": 1
+      },
+      "latencyAllMs": {
+        "count": 2637,
+        "p50": 305.1,
+        "p95": 845.2,
+        "p99": 1546.2,
+        "max": 1648.0,
+        "mean": 295.0
+      },
+      "latencySuccessMs": {
+        "count": 1200,
+        "p50": 344.2,
+        "p95": 963.6,
+        "p99": 1574.5,
+        "max": 1648.0,
+        "mean": 408.7
+      },
+      "cacheHitRatio": null,
+      "timeline": {
+        "0": {
+          "ok": 60,
+          "err": 115
+        },
+        "1": {
+          "ok": 56,
+          "err": 125
+        },
+        "2": {
+          "ok": 162,
+          "err": 241
+        },
+        "3": {
+          "ok": 201,
+          "err": 216
+        },
+        "4": {
+          "ok": 168,
+          "err": 115
+        },
+        "5": {
+          "ok": 187,
+          "err": 167
+        },
+        "6": {
+          "ok": 173,
+          "err": 219
+        },
+        "7": {
+          "ok": 193,
+          "err": 239
+        }
+      },
+      "gateway": {
+        "backends": [
+          {
+            "name": "b1",
+            "url": "http://127.0.0.1:57403",
+            "inFlight": 0,
+            "requests": 603,
+            "failures": 6,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 20,
+              "recentFailures": 0,
+              "rejected": 0
+            }
+          },
+          {
+            "name": "b2",
+            "url": "http://127.0.0.1:39579",
+            "inFlight": 0,
+            "requests": 608,
+            "failures": 4,
+            "breaker": {
+              "state": "closed",
+              "recentCalls": 20,
+              "recentFailures": 0,
+              "rejected": 0
+            }
+          }
+        ],
+        "limiter": {
+          "limit": 60,
+          "inFlight": 0,
+          "rejected": 1436
+        },
+        "cache": null,
+        "config": {
+          "balancing": "least_outstanding",
+          "attemptTimeoutS": 0.5,
+          "maxAttempts": 2,
+          "breaker": true
+        }
+      },
+      "concurrency": 300,
+      "breakerTransitions": []
+    }
+  ]
+}

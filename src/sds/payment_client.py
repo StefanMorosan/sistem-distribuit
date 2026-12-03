@@ -11,6 +11,11 @@ Politica:
 - toate încercările și pauzele consumă din același deadline; fiecare încercare propagă bugetul ei în `X-Timeout-Ms`;
 - fallback la epuizare: dacă a existat un rezultat necunoscut, clientul interoghează `GET /v1/payments/{key}`
   (reconciliere) în loc să ghicească. Dacă nici atunci nu află, întoarce `unknown`, nu `failed`.
+
+Increment 3: un circuit breaker opțional. Cât timp este deschis, nu se trimite nicio cerere (nici
+reconcilierea): rezultatul este `unavailable` cu `CIRCUIT_OPEN` dacă nu a existat nicio încercare
+ambiguă, altfel `unknown`. Contează ca eșec al serviciului doar ce indică un serviciu bolnav
+(conexiune, timeout, 5xx); un 4xx sau 409 „în procesare” arată un serviciu sănătos.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ import httpx
 from .deadline import TIMEOUT_HEADER, CancelToken, Deadline
 from .http_common import CORRELATION_HEADER, IDEMPOTENCY_HEADER, REPLAYED_HEADER
 from .logs import StructuredLogger
+from .resilience import CircuitBreaker
 
 # Sub acest buget nu mai pornim o încercare: nu ar avea timp să primească răspuns.
 MIN_ATTEMPT_BUDGET_S = 0.05
@@ -74,8 +80,10 @@ class PaymentClient:
         logger: Optional[StructuredLogger] = None,
         rng: Optional[random.Random] = None,
         sleep: Optional[Callable[[float], None]] = None,
+        breaker: Optional[CircuitBreaker] = None,
     ) -> None:
         self._http = http
+        self.breaker = breaker
         self._policy = policy
         self._log = logger or StructuredLogger("payment-client")
         self._rng = rng or random.Random()
@@ -118,6 +126,10 @@ class PaymentClient:
                 last_error = "DEADLINE_EXCEEDED"
                 attempt -= 1
                 break
+            if self.breaker is not None and not self.breaker.allow():
+                last_error = "CIRCUIT_OPEN"
+                attempt -= 1
+                break
             timeout = min(self._policy.attempt_timeout_s, budget)
             headers = {
                 IDEMPOTENCY_HEADER: idempotency_key,
@@ -127,6 +139,7 @@ class PaymentClient:
             started = time.monotonic()
             retryable, maybe_executed, code, outcome = self._attempt(body, headers, timeout, attempt, ambiguous)
             elapsed_ms = (time.monotonic() - started) * 1000
+            self._record_health(code, outcome)
             if outcome is not None:
                 self._log.event("rpc_attempt", correlation_id=correlation_id, request_id=idempotency_key,
                                 result=outcome.status, duration_ms=elapsed_ms, attempt=attempt,
@@ -148,8 +161,22 @@ class PaymentClient:
                     break
 
         if ambiguous:
+            if self.breaker is not None and self.breaker.state == "open":
+                return PaymentOutcome("unknown", attempt, ambiguous=True, error_code="CIRCUIT_OPEN")
             return self._reconcile(idempotency_key, correlation_id, deadline, attempt, last_error)
         return PaymentOutcome("unavailable", attempt, error_code=last_error)
+
+    _SICK = frozenset({"PAYMENT_SERVICE_UNREACHABLE", "PAYMENT_TIMEOUT", "PAYMENT_RESPONSE_LOST", "SERVICE_UNAVAILABLE",
+                       "OVERLOADED"})
+
+    def _record_health(self, code: Optional[str], outcome: Optional[PaymentOutcome]) -> None:
+        if self.breaker is None:
+            return
+        if outcome is None and code is not None and (code in self._SICK or code.startswith("HTTP_5")
+                                                    or code in ("DEADLINE_EXCEEDED", "INTERNAL_ERROR")):
+            self.breaker.record_failure()
+        else:
+            self.breaker.record_success()
 
     def _attempt(self, body: dict, headers: dict, timeout: float, attempt: int, ambiguous_so_far: bool):
         """Returnează (retryable, maybe_executed, error_code, outcome_final_sau_None)."""

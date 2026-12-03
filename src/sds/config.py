@@ -34,6 +34,12 @@ class Settings:
     payment_api_port: int = 8002
     worker_poll_interval_s: float = 0.5
     bind_host: str = "127.0.0.1"
+    # increment 3: cache partajat și circuit breaker pe apelul către plăți
+    cache_url: str = ""
+    payment_breaker_failure_rate: float = 0.5
+    payment_breaker_window: int = 20
+    payment_breaker_min_calls: int = 5
+    payment_breaker_open_s: float = 5.0
 
     def validate(self) -> "Settings":
         """Verifică relațiile dintre valori. O configurație greșită trebuie să oprească pornirea, nu să apară sub încărcare."""
@@ -63,6 +69,13 @@ def read_env_file(path: str = ".env") -> dict[str, str]:
     return values
 
 
+def apply_env_file(path: str = ".env") -> None:
+    """Copiază în os.environ valorile din `.env` care nu sunt deja setate. Apelat la pornirea fiecărui proces,
+    ca toate componentele (inclusiv cele care citesc direct os.environ, de ex. gateway-ul) să vadă aceleași valori."""
+    for key, value in read_env_file(path).items():
+        os.environ.setdefault(key, value)
+
+
 def load_settings(env: Optional[Mapping[str, str]] = None, *, env_file: Optional[str] = ".env") -> Settings:
     if env is None:
         e: Mapping[str, str] = {**(read_env_file(env_file) if env_file else {}), **os.environ}
@@ -88,4 +101,9 @@ def load_settings(env: Optional[Mapping[str, str]] = None, *, env_file: Optional
         payment_api_port=int(e.get("SDS_PAYMENT_API_PORT", "8002")),
         worker_poll_interval_s=float(e.get("SDS_WORKER_POLL_INTERVAL_S", "0.5")),
         bind_host=e.get("SDS_BIND_HOST", "127.0.0.1"),
+        cache_url=e.get("SDS_CACHE_URL", ""),
+        payment_breaker_failure_rate=float(e.get("SDS_PAYMENT_BREAKER_FAILURE_RATE", "0.5")),
+        payment_breaker_window=int(e.get("SDS_PAYMENT_BREAKER_WINDOW", "20")),
+        payment_breaker_min_calls=int(e.get("SDS_PAYMENT_BREAKER_MIN_CALLS", "5")),
+        payment_breaker_open_s=float(e.get("SDS_PAYMENT_BREAKER_OPEN_S", "5")),
     )

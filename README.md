@@ -1,19 +1,22 @@
 # Sistem distribuit rezilient — proiect longitudinal
 
-Același sistem este extins în patru incremente. Starea curentă: **increment 2: RPC, contracte și integrare**, construit peste **increment 1: comunicare fiabilă și mesagerie**.
+Același sistem este extins în patru incremente. Starea curentă: **increment 3: cache, încărcare și reziliență**, construit peste increment 2 (RPC, contracte și integrare) și increment 1 (comunicare fiabilă și mesagerie).
 
-## Arhitectura (după increment 2)
+## Arhitectura (după increment 3)
 
 ```
-Client ──HTTP──► Order API ──tranzacție──► orders.db (order_requests + outbox)
-                     │                         ▲
-                     └── relay outbox ──► Broker SQLite ◄── lease/ACK ── Payment worker ──HTTP──► Payment Service
-                                                                              │                     │
-                                                                              └► orders.db           └► payments.db
-                                                                                 (payment_results)      (cheie -> rezultat)
+                         ┌──► Redis (cache, TTL după stare) ◄──────── invalidare ─────────┐
+                         │                                                                 │
+Client ──HTTP──► API Gateway ──least outstanding, timeout, retry, circuit──► Order API b1 ─┐   │
+                 (limită 503)                                           └──► Order API b2 ─┤   │
+                                                                                          ▼   │
+                                            orders.db (order_requests + outbox + payment_results)
+                                                                │
+                                             relay outbox ──► Broker SQLite ◄── lease/ACK ── Payment worker ──HTTP──► Payment Service
+                                                                                             (circuit, pauză)          └► payments.db
 ```
 
-Diagrame detaliate: `docs/diagrams/lab1-flux.md`, `docs/diagrams/lab2-integrare.md`.
+Diagrame detaliate: `docs/diagrams/lab1-flux.md`, `docs/diagrams/lab2-integrare.md`, `docs/diagrams/lab3-incarcare.md`.
 
 ## Structura
 
@@ -27,9 +30,12 @@ src/sds/              cod
   payment_client.py                    client RPC: retry, deadline, anulare, reconciliere (lab2)
   payment_worker.py                    consumatorul care apelează serviciul extern (lab2)
   contract_compat.py openapi_export.py verificarea compatibilității contractelor (lab2)
-contracts/            contractele: mesaje (md), Order API și Payment Service (md + OpenAPI)
+  gateway.py                           API gateway: load balancing, timeout, retry, circuit, limitare (lab3)
+  cache.py                             cache Redis / memorie, TTL după stare, invalidare, fail-open (lab3)
+  resilience.py stats.py               circuit breaker, limitarea concurenței, single-flight, percentile (lab3)
+contracts/            contractele: mesaje, Order API, Payment Service (md + OpenAPI), gateway (md)
 tests/                teste: logică locală, contracte, integrare, rețea reală, scenarii de eșec
-scripts/              scenariile de eșec reproduse automat; exportul contractelor
+scripts/              scenariile de eșec reproduse automat; măsurătorile sub încărcare; exportul contractelor
 docs/adr/             Architecture Decision Records
 docs/diagrams/        diagrame
 docs/evidence/        dovezile scenariilor de eșec
@@ -38,7 +44,8 @@ docs/evidence/        dovezile scenariilor de eșec
 ## Cerințe
 
 - Python 3.11 sau mai nou (testat cu 3.13).
-- Dependențe de rulare: `requirements.txt` (FastAPI, uvicorn, httpx). Pentru teste: `requirements-dev.txt`.
+- Dependențe de rulare: `requirements.txt` (FastAPI, uvicorn, httpx, redis). Pentru teste: `requirements-dev.txt` (adaugă pytest și fakeredis).
+- **Redis este opțional.** Testele folosesc fakeredis, iar testele cu Redis real sunt sărite dacă `redis-server` lipsește. Pentru sistemul pornit manual cu Redis, pe Windows cea mai simplă variantă este Docker: `docker run --rm -p 6379:6379 redis:7`. Fără Redis, folosiți `SDS_CACHE_URL=memory`.
 
 ## Instrucțiuni de reproducere
 
@@ -48,42 +55,56 @@ source .venv/bin/activate                 # Windows (PowerShell): .venv\Scripts\
 pip install -r requirements-dev.txt
 cp .env.example .env                      # opțional; Windows: copy .env.example .env
 
-python -m pytest -q                       # toate testele (134), aproximativ 10 s
+python -m pytest -q                       # toate testele (198), aproximativ 15 s
 python -m pytest -q -m "not network"      # fără testele cu servere reale
 python scripts/run_failure_scenario.py        # dovezi lab1 (mesagerie)
 python scripts/run_rpc_failure_scenario.py    # dovezi lab2 (RPC), aproximativ 10 s
+python scripts/run_load_scenarios.py          # dovezi lab3: p50/p95/p99 în 9 experimente, aproximativ 2 minute
+python scripts/run_load_scenarios.py --cache memory --only slow-protected   # fără Redis, un singur experiment
 python scripts/export_openapi.py --check      # codul corespunde contractelor din contracts/
 ```
 
-Ieșirile salvate ca dovadă sunt în `docs/evidence/lab1-failure-scenario.log` și `docs/evidence/lab2-rpc-failure-scenario.log`. Analiza lor este în fișierele `.md` alăturate.
+Ieșirile salvate ca dovadă sunt în `docs/evidence/`: `lab1-failure-scenario.log`, `lab2-rpc-failure-scenario.log`, `lab3-load-scenarios.log` și `lab3-load-results.json`. Analiza lor este în fișierele `.md` alăturate.
 
-### Pornirea sistemului (trei terminale, din rădăcina repository-ului)
+### Pornirea sistemului complet (din rădăcina repository-ului)
 
-Pe Windows, `$env:PYTHONPATH="src"` în PowerShell; pe Linux/macOS, `export PYTHONPATH=src`.
+În fiecare terminal: pe Windows `$env:PYTHONPATH="src"` (PowerShell), pe Linux/macOS `export PYTHONPATH=src`.
 
-```bash
-python -m sds.payment_service     # http://127.0.0.1:8002  (documentație: /docs)
-python -m sds.order_api           # http://127.0.0.1:8001  (documentație: /docs)
-python -m sds.payment_worker      # consumă order.submitted și apelează Payment Service; Ctrl+C = oprire curată
+| Terminal | Comandă | Adresă |
+|----------|---------|--------|
+| 1 (opțional) | `docker run --rm -p 6379:6379 redis:7` | Redis |
+| 2 | `python -m sds.payment_service` | http://127.0.0.1:8002 |
+| 3 | `python -m sds.order_api` | instanța b1, http://127.0.0.1:8001 |
+| 4 | `python -m sds.order_api` cu `SDS_ORDER_API_PORT=8011` | instanța b2, http://127.0.0.1:8011 |
+| 5 | `python -m sds.gateway` | **http://127.0.0.1:8000**, punctul de intrare |
+| 6 | `python -m sds.payment_worker` | consumă `order.submitted`; Ctrl+C = oprire curată |
+
+Gateway-ul folosește implicit doar `http://127.0.0.1:8001`. Setați `SDS_GW_BACKENDS` în terminalul 5 și `SDS_CACHE_URL` în terminalele 5 și 6, pentru invalidarea din worker. Le puteți pune și în `.env`:
+
+```powershell
+$env:SDS_GW_BACKENDS="http://127.0.0.1:8001,http://127.0.0.1:8011"
+$env:SDS_CACHE_URL="redis://127.0.0.1:6379/0"     # sau "memory" fără Redis (doar în gateway)
+$env:SDS_ORDER_API_PORT="8011"                     # doar în terminalul 4
 ```
 
-Crearea și urmărirea unei comenzi (PowerShell):
+Crearea și urmărirea unei comenzi prin gateway (PowerShell):
 
 ```powershell
 $h = @{ "Idempotency-Key" = "comanda-001"; "X-Correlation-ID" = "corr-demo-1" }
-$o = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8001/v1/orders -Headers $h `
+$o = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/orders -Headers $h `
        -ContentType "application/json" -Body '{"amountCents": 1250}'
-Invoke-RestMethod http://127.0.0.1:8001/v1/orders/$($o.orderId)      # status: accepted -> paid
+Invoke-WebRequest http://127.0.0.1:8000/v1/orders/$($o.orderId) | Select-Object -ExpandProperty Headers   # X-Cache, X-Upstream
+Invoke-RestMethod http://127.0.0.1:8000/gateway/status                                                    # circuite, limitare, cache
 ```
 
 Aceeași cerere cu `curl`:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8001/v1/orders -H "Idempotency-Key: comanda-001" \
+curl -s -X POST http://127.0.0.1:8000/v1/orders -H "Idempotency-Key: comanda-001" \
      -H "X-Correlation-ID: corr-demo-1" -H "Content-Type: application/json" -d '{"amountCents": 1250}'
 ```
 
-Dacă repetați cererea cu aceeași cheie, primiți aceeași comandă, cu antetul `Idempotent-Replayed: true`.
+Dacă repetați cererea cu aceeași cheie, primiți aceeași comandă, cu antetul `Idempotent-Replayed: true`. Dacă opriți instanța b1 (Ctrl+C în terminalul 3), cererile continuă prin b2, iar `/gateway/status` arată circuitul b1 deschis.
 
 ## Configurare
 
@@ -105,6 +126,19 @@ Valorile vin, în ordinea priorității, din variabilele de mediu, din fișierul
 | `SDS_RPC_BASE_BACKOFF_S` / `SDS_RPC_MAX_BACKOFF_S` | `0.2` / `1` | backoff-ul clientului RPC (full jitter) |
 | `SDS_ORDER_API_PORT` / `SDS_PAYMENT_API_PORT` / `SDS_BIND_HOST` | `8001` / `8002` / `127.0.0.1` | adrese de ascultare |
 | `SDS_WORKER_POLL_INTERVAL_S` | `0.5` | pauza worker-ului când nu are mesaje |
+| `SDS_LOG_LEVEL` | `INFO` | nivelul minim al log-urilor (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `SDS_CACHE_URL` | gol | gol = fără cache; `memory`; `redis://host:port/db` (partajat, invalidat de worker) |
+| `SDS_GW_PORT` / `SDS_GW_BACKENDS` | `8000` / `http://127.0.0.1:8001` | portul gateway-ului; instanțele Order API, separate prin virgulă |
+| `SDS_GW_PROTECTIONS` | `on` | `off` dezactivează toate protecțiile (doar pentru măsurători comparative) |
+| `SDS_GW_BALANCING` | `least_outstanding` | sau `round_robin` |
+| `SDS_GW_REQUEST_TIMEOUT_S` / `SDS_GW_ATTEMPT_TIMEOUT_S` | `2` / `0.5` | deadline-ul unei cereri prin gateway / timeout-ul unei încercări |
+| `SDS_GW_MAX_ATTEMPTS` / `SDS_GW_RETRY_BASE_BACKOFF_S` | `2` / `0.02` | încercări (pe instanțe diferite) / backoff de bază |
+| `SDS_GW_MAX_INFLIGHT` / `SDS_GW_MAX_QUEUE_WAIT_S` | `200` / `0.05` | limita globală de cereri simultane / așteptarea maximă a unui loc |
+| `SDS_GW_BACKEND_MAX_INFLIGHT` | `50` | bulkhead per instanță; trebuie să rămână sub capacitatea instanței |
+| `SDS_GW_BREAKER_*` | `0.5` / `20` / `10` / `5` | circuit per instanță: proporția eșecurilor, fereastra, apeluri minime, secunde deschis |
+| `SDS_GW_STALE_TTL_S` | `300` | cât timp se păstrează copia servită când nicio instanță nu răspunde |
+| `SDS_PAYMENT_BREAKER_*` | `0.5` / `20` / `5` / `5` | circuitul worker → Payment Service (aceleași semnificații) |
+| `SDS_FAULT_LATENCY_MS` | `0` | **doar demonstrații:** latență injectată în `GET /v1/orders/{id}` |
 
 O configurație inconsistentă (de exemplu, un deadline RPC mai lung decât visibility timeout) oprește pornirea worker-ului.
 
@@ -123,22 +157,32 @@ Increment 2 (ADR-0002):
 - Același `correlationId` apare în log-urile tuturor componentelor unui flux (API, outbox, broker, worker, client RPC, serviciul extern).
 - Contractele sunt verificate automat. O modificare incompatibilă este refuzată de `scripts/export_openapi.py` și de teste.
 
+Increment 3 (ADR-0003, măsurători în `docs/evidence/lab3-load-scenarios.md`):
+- **O instanță lentă nu împinge latența tuturor cererilor:** timeout per încercare, retry pe altă instanță și circuit per instanță. Cu b1 la 800 ms, p95 a rămas 29 ms (față de 818 ms fără protecții).
+- **O instanță căzută nu produce erori vizibile:** cererile eșuate la conectare sunt reîncercate pe altă instanță, iar circuitul o scoate din trafic. 0 erori, față de 50% fără protecții.
+- **Sub suprasarcină, degradarea este explicită și rapidă:** cererile peste limită primesc imediat `503 OVERLOADED` + `Retry-After`, iar cele acceptate nu stau la coadă (p50 344 ms față de 2589 ms).
+- **Cache-ul nu poate servi date inventate și nu poate opri sistemul:** TTL după stare, invalidare la plată, copie `STALE` marcată explicit și folosită doar la eșec. Cu Redis căzut, cererile merg la instanțe.
+- **Retry-ul gateway-ului respectă semantica:** GET întotdeauna; POST doar cu `Idempotency-Key` sau când cererea sigur nu a plecat.
+- **Un Payment Service căzut nu trimite comenzi valide în dead letter:** worker-ul face pauză cât timp circuitul e deschis.
+
 ## Limite
 
 - **Nu este exactly-once.** Este „efect cel mult o dată” pe baza cheilor de idempotență, cu livrare at-least-once. Garanția depinde de faptul că serviciul extern păstrează cheile (`payments.db`).
 - Cheile de idempotență nu expiră. Retenția lor este o decizie pentru increment 4.
-- Nu există circuit breaker sau limitare a concurenței: un serviciu căzut este reîncercat până la epuizarea livrărilor. Acestea sunt în increment 3.
+- Circuitul este per instanță, nu per operație. Limitele și pragurile sunt statice și au fost reglate pe mașina de test. Statisticile și circuitele sunt per proces de gateway.
+- Gateway-ul este un punct de trecere unic: nu există încă mai multe instanțe de gateway sau health checks active (increment 4). Instanțele sunt scoase din trafic doar pe baza erorilor observate.
+- Cu `SDS_CACHE_URL=memory`, cache-ul nu este partajat și nu este invalidat de worker; vechimea maximă este TTL-ul (2 s).
 - Broker-ul are o singură coadă: evenimentul `order.submitted` este consumat de worker-ul de plăți. Fan-out către mai multe grupuri de consumatori necesită un broker cu abonamente.
-- SQLite cu un singur scriitor per fișier, servicii pe aceeași mașină. Nu există containere, health checks sau secrete; acestea sunt în increment 4.
+- SQLite cu un singur scriitor per fișier, servicii pe aceeași mașină, instanțele Order API împart aceeași bază. Nu există containere, health checks sau secrete; acestea sunt în increment 4.
 - Ceasul este injectabil în teste; în producție se folosește ceasul sistemului.
 
 ## Predare
 
 ```bash
 git add -A
-git commit -m "lab2: RPC, contracte și integrare"
-git tag lab2-v1.0
+git commit -m "lab3: cache, încărcare și reziliență"
+git tag lab3-v1.0
 git push origin HEAD --tags
 ```
 
-Un tag evaluat nu se mută. Corecturile se predau cu un tag nou (`lab2-v1.1`).
+Tag-urile predate: `lab1-v1.0`, `lab2-v1.0`, `lab3-v1.0`. Un tag evaluat nu se mută. Corecturile se predau cu un tag nou (de exemplu `lab3-v1.1`).
