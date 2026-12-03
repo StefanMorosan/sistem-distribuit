@@ -2,12 +2,20 @@
 
 Ordinea de precedență: variabilele de mediu ale procesului > fișierul `.env` din directorul curent >
 valorile implicite de mai jos. Fișierul `.env` nu se comite (.gitignore).
+
+Secretele (increment 4) se citesc din `SDS_X` sau, preferat în containere, din fișierul indicat de `SDS_X_FILE`
+(convenția Docker secrets: /run/secrets/...). Ele nu apar în `repr`, în log-uri sau în `python -m sds.config`.
+
+`python -m sds.config` afișează configurația efectivă (secretele mascate) și o validează. Cod de ieșire 2
+dacă este invalidă: util la diagnostic și în CI.
 """
 
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+import sys
+from dataclasses import asdict, dataclass, field
 from typing import Mapping, Optional
 
 
@@ -40,6 +48,11 @@ class Settings:
     payment_breaker_window: int = 20
     payment_breaker_min_calls: int = 5
     payment_breaker_open_s: float = 5.0
+    # increment 4: health server al worker-ului și secretul pentru apelul către Payment Service
+    worker_health_port: int = 8003
+    payment_api_token: str = field(default="", repr=False)
+
+    SECRET_FIELDS = ("payment_api_token",)
 
     def validate(self) -> "Settings":
         """Verifică relațiile dintre valori. O configurație greșită trebuie să oprească pornirea, nu să apară sub încărcare."""
@@ -51,7 +64,16 @@ class Settings:
             raise ValueError("SDS_RPC_ATTEMPT_TIMEOUT_S nu poate depăși SDS_RPC_DEADLINE_S")
         if self.rpc_max_attempts < 1 or self.max_attempts < 1:
             raise ValueError("numărul maxim de încercări trebuie să fie cel puțin 1")
+        if self.payment_api_token and len(self.payment_api_token) < 16:
+            raise ValueError("SDS_PAYMENT_API_TOKEN este prea scurt (minimum 16 caractere)")
         return self
+
+    def redacted(self) -> dict:
+        data = asdict(self)
+        for name in self.SECRET_FIELDS:
+            data[name] = "***" if data[name] else ""
+        data["cache_url"] = _redact_url(data["cache_url"])  # redis://:parola@host -> redis://:***@host
+        return data
 
 
 def read_env_file(path: str = ".env") -> dict[str, str]:
@@ -67,6 +89,19 @@ def read_env_file(path: str = ".env") -> dict[str, str]:
             key, value = line.split("=", 1)
             values[key.strip()] = value.strip().strip('"').strip("'")
     return values
+
+
+def read_secret(name: str, env: Mapping[str, str]) -> str:
+    """Valoarea secretului `name`: din `name_FILE` (dacă e setat) sau din `name`. Fișierul lipsă este o eroare:
+    o configurație care cere un secret și nu îl găsește trebuie să oprească pornirea, nu să ruleze fără el."""
+    path = env.get(f"{name}_FILE")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read().strip()
+        except OSError as exc:
+            raise ValueError(f"{name}_FILE indică un fișier care nu poate fi citit ({type(exc).__name__})") from None
+    return env.get(name, "").strip()
 
 
 def apply_env_file(path: str = ".env") -> None:
@@ -106,4 +141,38 @@ def load_settings(env: Optional[Mapping[str, str]] = None, *, env_file: Optional
         payment_breaker_window=int(e.get("SDS_PAYMENT_BREAKER_WINDOW", "20")),
         payment_breaker_min_calls=int(e.get("SDS_PAYMENT_BREAKER_MIN_CALLS", "5")),
         payment_breaker_open_s=float(e.get("SDS_PAYMENT_BREAKER_OPEN_S", "5")),
+        worker_health_port=int(e.get("SDS_WORKER_HEALTH_PORT", "8003")),
+        payment_api_token=read_secret("SDS_PAYMENT_API_TOKEN", e),
     )
+
+
+def main(argv: Optional[list] = None) -> int:
+    """Afișează configurația efectivă a tuturor componentelor (secrete mascate) și o validează."""
+    from .gateway import GatewayConfig
+
+    apply_env_file()
+    try:
+        settings = load_settings().validate()
+        gateway = GatewayConfig.from_env()
+    except ValueError as exc:
+        print(json.dumps({"valid": False, "error": str(exc)}, ensure_ascii=False))
+        return 2
+    print(json.dumps({"valid": True, "version": os.environ.get("SDS_VERSION", "dev"),
+                      "settings": settings.redacted(), "gateway": asdict(gateway),
+                      "cacheUrl": _redact_url(os.environ.get("SDS_CACHE_URL", ""))},
+                     indent=2, ensure_ascii=False))
+    return 0
+
+
+def _redact_url(url: str) -> str:
+    """redis://:parola@host -> redis://:***@host"""
+    if "@" not in url or "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    creds, host = rest.rsplit("@", 1)
+    user = creds.split(":", 1)[0] if ":" in creds else creds
+    return f"{scheme}://{user}:***@{host}"
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

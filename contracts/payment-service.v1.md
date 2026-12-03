@@ -1,4 +1,4 @@
-# Contract: Payment Service, versiunea 1 (API 1.0.0)
+# Contract: Payment Service, versiunea 1 (API 1.1.0)
 
 Serviciul extern de plăți, apelat sincron prin HTTP de worker-ul de plăți.
 
@@ -15,6 +15,12 @@ Serviciul extern de plăți, apelat sincron prin HTTP de worker-ul de plăți.
 | `X-Timeout-Ms` | cerere | bugetul rămas al apelantului, în ms (0–60000). `0` → 504 fără efect. |
 | `Idempotent-Replayed: true` | răspuns | răspunsul a fost servit din memoria de idempotență; nu s-a efectuat o plată nouă |
 | `Retry-After` | răspuns | la 503 și 409 `IDEMPOTENCY_KEY_IN_PROGRESS` |
+
+## Autentificare (din 1.1.0, increment 4)
+
+Când serviciul are configurat un token (`SDS_PAYMENT_API_TOKEN` sau `SDS_PAYMENT_API_TOKEN_FILE`), toate rutele `/v1` cer `Authorization: Bearer <token>`. În mediul containerizat tokenul este întotdeauna configurat (Docker secret). Fără token, sau cu unul greșit, răspunsul este `401 UNAUTHORIZED` cu `WWW-Authenticate: Bearer`, fără niciun efect. Rutele `/health/*` nu cer token.
+
+Clientul tratează 401/403 ca **eroare de configurare**, nu ca respingere a plății: rezultatul este `unavailable`, circuitul se deschide și worker-ul face pauză. Comenzile nu ajung în dead letter din cauza unui token greșit (`test_wrong_token_does_not_send_valid_orders_to_dead_letter`).
 
 ## `POST /v1/payments`
 
@@ -74,6 +80,7 @@ Interogare fără efecte, folosită pentru **reconciliere** după un rezultat ne
 | Status | Cod | Retry de către client? | Operația s-a efectuat? |
 |--------|-----|------------------------|------------------------|
 | 400 | `IDEMPOTENCY_KEY_REQUIRED`, `INVALID_IDEMPOTENCY_KEY`, `INVALID_TIMEOUT` | nu | nu |
+| 401 | `UNAUTHORIZED` | nu (configurația trebuie corectată) | nu |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | nu | nu (pentru această cerere) |
 | 409 | `IDEMPOTENCY_KEY_IN_PROGRESS` | da, aceeași cheie | necunoscut |
 | 422 | `INVALID_REQUEST` | nu | nu |

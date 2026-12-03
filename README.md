@@ -1,8 +1,24 @@
 # Sistem distribuit rezilient — proiect longitudinal
 
-Același sistem este extins în patru incremente. Starea curentă: **increment 3: cache, încărcare și reziliență**, construit peste increment 2 (RPC, contracte și integrare) și increment 1 (comunicare fiabilă și mesagerie).
+Același sistem a fost extins în patru incremente:
 
-## Arhitectura (după increment 3)
+1. comunicare fiabilă și mesagerie;
+2. RPC, contracte și integrare;
+3. cache, încărcare și reziliență;
+4. **livrare cloud-native și diagnostic** (starea curentă).
+
+## Pornire rapidă (increment 4)
+
+```bash
+python scripts/generate_secrets.py            # o singură dată
+docker compose up -d --build --wait           # toate cele 6 servicii, până devin healthy
+python scripts/smoke_test.py                  # verificare cap la cap prin gateway (http://127.0.0.1:8000)
+docker compose down                           # oprire
+```
+
+Fără Docker: `python scripts/run_local_stack.py` (Ctrl+C oprește tot). Procedurile complete de pornire, verificare, diagnostic, injectare de eșecuri și oprire sunt în **`docs/runbook.md`**.
+
+## Arhitectura
 
 ```
                          ┌──► Redis (cache, TTL după stare) ◄──────── invalidare ─────────┐
@@ -16,7 +32,9 @@ Client ──HTTP──► API Gateway ──least outstanding, timeout, retry, 
                                                                                              (circuit, pauză)          └► payments.db
 ```
 
-Diagrame detaliate: `docs/diagrams/lab1-flux.md`, `docs/diagrams/lab2-integrare.md`, `docs/diagrams/lab3-incarcare.md`.
+În increment 4, fiecare proces rulează într-un container (`compose.yaml`). Doar gateway-ul este publicat pe gazdă, iar fiecare serviciu are `/health/live` și `/health/ready`. Tokenul worker → Payment Service vine dintr-un Docker secret.
+
+Diagrame detaliate: `docs/diagrams/lab1-flux.md`, `docs/diagrams/lab2-integrare.md`, `docs/diagrams/lab3-incarcare.md`, `docs/diagrams/lab4-livrare.md`.
 
 ## Structura
 
@@ -33,18 +51,24 @@ src/sds/              cod
   gateway.py                           API gateway: load balancing, timeout, retry, circuit, limitare (lab3)
   cache.py                             cache Redis / memorie, TTL după stare, invalidare, fail-open (lab3)
   resilience.py stats.py               circuit breaker, limitarea concurenței, single-flight, percentile (lab3)
-contracts/            contractele: mesaje, Order API, Payment Service (md + OpenAPI), gateway (md)
+  health.py healthcheck.py             /health/live, /health/ready (ready/degraded/not_ready), sonda Docker (lab4)
+contracts/            contractele: mesaje, Order API, Payment Service (md + OpenAPI), gateway, health (md)
+Dockerfile compose.yaml .dockerignore   imaginea unică și sistemul complet (lab4)
+.github/workflows/ci.yml              CI: teste 3.11/3.13, contracte, build, compose + smoke test (lab4)
+secrets/              secrete locale, ignorate de git (doar README.md este în repository)
 tests/                teste: logică locală, contracte, integrare, rețea reală, scenarii de eșec
-scripts/              scenariile de eșec reproduse automat; măsurătorile sub încărcare; exportul contractelor
+scripts/              scenarii de eșec, măsurători sub încărcare, export contracte, smoke test, trace, rulare locală
 docs/adr/             Architecture Decision Records
 docs/diagrams/        diagrame
 docs/evidence/        dovezile scenariilor de eșec
+docs/runbook.md       proceduri de operare (lab4)
 ```
 
 ## Cerințe
 
 - Python 3.11 sau mai nou (testat cu 3.13).
 - Dependențe de rulare: `requirements.txt` (FastAPI, uvicorn, httpx, redis). Pentru teste: `requirements-dev.txt` (adaugă pytest și fakeredis).
+- **Docker este opțional** (Docker Desktop pe Windows). Fără el, `scripts/run_local_stack.py` pornește aceleași procese.
 - **Redis este opțional.** Testele folosesc fakeredis, iar testele cu Redis real sunt sărite dacă `redis-server` lipsește. Pentru sistemul pornit manual cu Redis, pe Windows cea mai simplă variantă este Docker: `docker run --rm -p 6379:6379 redis:7`. Fără Redis, folosiți `SDS_CACHE_URL=memory`.
 
 ## Instrucțiuni de reproducere
@@ -55,18 +79,19 @@ source .venv/bin/activate                 # Windows (PowerShell): .venv\Scripts\
 pip install -r requirements-dev.txt
 cp .env.example .env                      # opțional; Windows: copy .env.example .env
 
-python -m pytest -q                       # toate testele (198), aproximativ 15 s
+python -m pytest -q                       # toate testele (224), aproximativ 20 s
 python -m pytest -q -m "not network"      # fără testele cu servere reale
 python scripts/run_failure_scenario.py        # dovezi lab1 (mesagerie)
 python scripts/run_rpc_failure_scenario.py    # dovezi lab2 (RPC), aproximativ 10 s
 python scripts/run_load_scenarios.py          # dovezi lab3: p50/p95/p99 în 9 experimente, aproximativ 2 minute
 python scripts/run_load_scenarios.py --cache memory --only slow-protected   # fără Redis, un singur experiment
 python scripts/export_openapi.py --check      # codul corespunde contractelor din contracts/
+python scripts/run_container_scenarios.py     # dovezi lab4: latență, serviciu oprit, worker saturat (Docker, ~2 minute)
 ```
 
-Ieșirile salvate ca dovadă sunt în `docs/evidence/`: `lab1-failure-scenario.log`, `lab2-rpc-failure-scenario.log`, `lab3-load-scenarios.log` și `lab3-load-results.json`. Analiza lor este în fișierele `.md` alăturate.
+Ieșirile salvate ca dovadă sunt în `docs/evidence/`: `lab1-failure-scenario.log`, `lab2-rpc-failure-scenario.log`, `lab3-load-scenarios.log`, `lab3-load-results.json` și `lab4-container-scenarios.log`. Analiza lor este în fișierele `.md` alăturate.
 
-### Pornirea sistemului complet (din rădăcina repository-ului)
+### Pornirea manuală, proces cu proces (alternativă la Docker și la `run_local_stack.py`)
 
 În fiecare terminal: pe Windows `$env:PYTHONPATH="src"` (PowerShell), pe Linux/macOS `export PYTHONPATH=src`.
 
@@ -139,6 +164,12 @@ Valorile vin, în ordinea priorității, din variabilele de mediu, din fișierul
 | `SDS_GW_STALE_TTL_S` | `300` | cât timp se păstrează copia servită când nicio instanță nu răspunde |
 | `SDS_PAYMENT_BREAKER_*` | `0.5` / `20` / `5` / `5` | circuitul worker → Payment Service (aceleași semnificații) |
 | `SDS_FAULT_LATENCY_MS` | `0` | **doar demonstrații:** latență injectată în `GET /v1/orders/{id}` |
+| `SDS_PAYMENT_FAULT_LATENCY_MS` | `0` | **doar demonstrații:** latență injectată la fiecare plată |
+| `SDS_VERSION` | `dev` | versiunea afișată în `/health/*` și pe imagine |
+| `SDS_WORKER_HEALTH_PORT` | `8003` | portul health al worker-ului (`0` = dezactivat) |
+| `SDS_PAYMENT_API_TOKEN_FILE` / `SDS_PAYMENT_API_TOKEN` | gol | token worker → Payment Service (fișier preferat). Gol = fără autentificare, doar local |
+
+`python -m sds.config` (cu `PYTHONPATH=src` sau în container) afișează configurația efectivă, cu secretele mascate, și iese cu codul 2 dacă este invalidă.
 
 O configurație inconsistentă (de exemplu, un deadline RPC mai lung decât visibility timeout) oprește pornirea worker-ului.
 
@@ -165,24 +196,33 @@ Increment 3 (ADR-0003, măsurători în `docs/evidence/lab3-load-scenarios.md`):
 - **Retry-ul gateway-ului respectă semantica:** GET întotdeauna; POST doar cu `Idempotency-Key` sau când cererea sigur nu a plecat.
 - **Un Payment Service căzut nu trimite comenzi valide în dead letter:** worker-ul face pauză cât timp circuitul e deschis.
 
+Increment 4 (ADR-0004, dovezi în `docs/evidence/lab4-container-scenarios.md`):
+- **Pornire, verificare și oprire reproductibile:** `docker compose up -d --build --wait` (6 servicii healthy în ~13 s), `smoke_test.py`, `docker compose down`. Aceiași pași rulează în CI la fiecare push.
+- **Health checks cu trei stări:** o dependență opțională căzută dă `degraded`, nu `not_ready`, iar `/health/live` nu depinde de nimic. Un serviciu sănătos nu este scos din trafic sau repornit din cauza altuia.
+- **Secretele nu sunt în cod, imagine, variabilele de mediu ale containerelor sau log-uri.** Tokenul greșit este tratat ca eroare de configurare: worker-ul face pauză și nu se pierd comenzi.
+- **Diagnostic după `correlationId`** prin toate containerele (`trace.py`). Backlog-ul este vizibil în readiness-ul worker-ului, iar circuitele în `/gateway/status`.
+- **Recuperare documentată pentru fiecare eșec injectat:** latență (gateway-ul ocolește instanța), serviciu oprit (pauză, 0 dead letter, recuperare în ~3 s), worker saturat (scalare la 4 worker-i, debit de ~4 ori mai mare, fără plăți duble).
+
 ## Limite
 
 - **Nu este exactly-once.** Este „efect cel mult o dată” pe baza cheilor de idempotență, cu livrare at-least-once. Garanția depinde de faptul că serviciul extern păstrează cheile (`payments.db`).
-- Cheile de idempotență nu expiră. Retenția lor este o decizie pentru increment 4.
+- Cheile de idempotență nu expiră; nu există politică de retenție.
 - Circuitul este per instanță, nu per operație. Limitele și pragurile sunt statice și au fost reglate pe mașina de test. Statisticile și circuitele sunt per proces de gateway.
-- Gateway-ul este un punct de trecere unic: nu există încă mai multe instanțe de gateway sau health checks active (increment 4). Instanțele sunt scoase din trafic doar pe baza erorilor observate.
+- Gateway-ul este un punct de trecere unic. Instanțele sunt scoase din trafic doar pe baza erorilor observate (circuite), nu prin sonde active; readiness-ul nu detectează lentoarea.
 - Cu `SDS_CACHE_URL=memory`, cache-ul nu este partajat și nu este invalidat de worker; vechimea maximă este TTL-ul (2 s).
 - Broker-ul are o singură coadă: evenimentul `order.submitted` este consumat de worker-ul de plăți. Fan-out către mai multe grupuri de consumatori necesită un broker cu abonamente.
-- SQLite cu un singur scriitor per fișier, servicii pe aceeași mașină, instanțele Order API împart aceeași bază. Nu există containere, health checks sau secrete; acestea sunt în increment 4.
+- SQLite pe volume Docker locale: toate containerele trebuie să ruleze pe aceeași gazdă; instanțele Order API și worker-ii împart aceleași fișiere.
+- Docker Compose nu repornește containerele `unhealthy`, doar pe cele care se opresc cu eroare. Scalarea worker-ilor este manuală.
+- Secretul nu se rotește fără repornire; Compose fără Swarm montează fișierul cu permisiunile gazdei.
 - Ceasul este injectabil în teste; în producție se folosește ceasul sistemului.
 
 ## Predare
 
 ```bash
 git add -A
-git commit -m "lab3: cache, încărcare și reziliență"
-git tag lab3-v1.0
+git commit -m "lab4: livrare cloud-native și diagnostic"
+git tag lab4-v1.0
 git push origin HEAD --tags
 ```
 
-Tag-urile predate: `lab1-v1.0`, `lab2-v1.0`, `lab3-v1.0`. Un tag evaluat nu se mută. Corecturile se predau cu un tag nou (de exemplu `lab3-v1.1`).
+Tag-urile predate: `lab1-v1.0`, `lab2-v1.0`, `lab3-v1.0`, `lab4-v1.0`. Un tag evaluat nu se mută. Corecturile se predau cu un tag nou (de exemplu `lab4-v1.1`).

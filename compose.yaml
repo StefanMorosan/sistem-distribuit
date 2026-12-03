@@ -1,0 +1,127 @@
+# Sistemul complet (increment 4). Proceduri: docs/runbook.md.
+#
+#   python scripts/generate_secrets.py
+#   docker compose up -d --build --wait      # pornește tot și așteaptă ca toate serviciile să fie healthy
+#   python scripts/smoke_test.py             # verificare cap la cap prin gateway
+#   docker compose down                      # oprire (adăugați -v pentru a șterge și datele)
+#
+# Variabile pentru demonstrații (doar la rulare, implicit 0): B1_FAULT_LATENCY_MS, B2_FAULT_LATENCY_MS,
+# PAYMENT_FAULT_LATENCY_MS. Imagini alternative: PYTHON_BASE_IMAGE, REDIS_IMAGE.
+name: sistem-distribuit
+
+x-app: &app
+  build:
+    context: .
+    args:
+      BASE_IMAGE: ${PYTHON_BASE_IMAGE:-python:3.13-slim}
+      SDS_VERSION: ${SDS_VERSION:-dev}
+  image: sistem-distribuit:${SDS_VERSION:-dev}
+  restart: on-failure
+  networks: [backend]
+  stop_grace_period: 15s
+
+x-env: &env
+  SDS_LOG_LEVEL: ${SDS_LOG_LEVEL:-INFO}
+  SDS_VERSION: ${SDS_VERSION:-dev}
+  SDS_CACHE_URL: redis://redis:6379/0
+
+x-healthcheck: &healthcheck
+  interval: 5s
+  timeout: 3s
+  retries: 5
+  start_period: 10s
+
+services:
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    # protected-mode no: Redis nu este publicat pe gazdă, e accesibil doar din rețeaua internă „backend”.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--protected-mode", "no"]
+    restart: on-failure
+    networks: [backend]
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "redis-cli", "ping"]
+
+  payment-service:
+    <<: *app
+    command: ["python", "-m", "sds.payment_service"]
+    environment:
+      <<: *env
+      SDS_PAYMENT_API_PORT: "8002"
+      SDS_PAYMENT_API_TOKEN_FILE: /run/secrets/payment_api_token
+      SDS_PAYMENT_FAULT_LATENCY_MS: ${PAYMENT_FAULT_LATENCY_MS:-0}
+    secrets: [payment_api_token]
+    volumes: [payments-data:/data]
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-m", "sds.healthcheck", "http://127.0.0.1:8002/health/ready"]
+
+  order-api-1:
+    <<: *app
+    command: ["python", "-m", "sds.order_api"]
+    environment:
+      <<: *env
+      SDS_ORDER_API_PORT: "8001"
+      SDS_FAULT_LATENCY_MS: ${B1_FAULT_LATENCY_MS:-0}
+    volumes: [orders-data:/data]
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-m", "sds.healthcheck", "http://127.0.0.1:8001/health/ready"]
+
+  order-api-2:
+    <<: *app
+    command: ["python", "-m", "sds.order_api"]
+    environment:
+      <<: *env
+      SDS_ORDER_API_PORT: "8001"
+      SDS_FAULT_LATENCY_MS: ${B2_FAULT_LATENCY_MS:-0}
+    volumes: [orders-data:/data]
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-m", "sds.healthcheck", "http://127.0.0.1:8001/health/ready"]
+
+  gateway:
+    <<: *app
+    command: ["python", "-m", "sds.gateway"]
+    environment:
+      <<: *env
+      SDS_GW_PORT: "8000"
+      SDS_GW_BACKENDS: http://order-api-1:8001,http://order-api-2:8001
+      SDS_GW_PROTECTIONS: ${SDS_GW_PROTECTIONS:-on}
+    ports: ["${GATEWAY_PORT:-8000}:8000"]
+    depends_on:
+      order-api-1: {condition: service_healthy}
+      order-api-2: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-m", "sds.healthcheck", "http://127.0.0.1:8000/health/ready"]
+
+  payment-worker:
+    <<: *app
+    command: ["python", "-m", "sds.payment_worker"]
+    environment:
+      <<: *env
+      SDS_PAYMENT_BASE_URL: http://payment-service:8002
+      SDS_PAYMENT_API_TOKEN_FILE: /run/secrets/payment_api_token
+      SDS_WORKER_HEALTH_PORT: "8003"
+    secrets: [payment_api_token]
+    volumes: [orders-data:/data]
+    depends_on:
+      payment-service: {condition: service_healthy}
+      order-api-1: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-m", "sds.healthcheck", "http://127.0.0.1:8003/health/ready"]
+
+secrets:
+  payment_api_token:
+    file: ./secrets/payment_api_token.txt
+
+volumes:
+  orders-data:
+  payments-data:
+
+networks:
+  backend:

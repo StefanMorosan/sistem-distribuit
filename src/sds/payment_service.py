@@ -11,11 +11,16 @@ O cerere repetată cu aceeași cheie și același conținut primește exact rezu
 
 Fereastra care rămâne: după commit și înainte ca răspunsul să ajungă la client. Pe ea o acoperă clientul,
 prin retry cu aceeași cheie sau prin interogarea `GET /v1/payments/{key}` (reconciliere).
+
+Increment 4: dacă este configurat un token (SDS_PAYMENT_API_TOKEN / _FILE), rutele /v1 cer
+`Authorization: Bearer <token>`, comparat în timp constant. Tokenul nu este logat. Rutele /health nu cer token.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -25,7 +30,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Annotated, Callable, Iterator, Literal, Optional
 
-from fastapi import FastAPI, Header, Request, Response
+from fastapi import Depends, FastAPI, Header, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .http_common import (
@@ -40,9 +45,10 @@ from .http_common import (
     request_hash,
     require_idempotency_key,
 )
+from .health import Check, add_health_routes
 from .logs import StructuredLogger
 
-API_VERSION = "1.0.0"
+API_VERSION = "1.1.0"
 
 
 # ---------------------------------------------------------------------------------------------- contract
@@ -193,6 +199,10 @@ class PaymentStore:
         with self._tx() as c:
             c.execute("DELETE FROM payments WHERE idempotency_key = ? AND state = 'processing'", (key,))
 
+    def ping(self) -> None:
+        with self._connect() as c:
+            c.execute("SELECT 1").fetchone()
+
     def get(self, key: str) -> Optional[dict]:
         with self._connect() as c:
             row = c.execute("SELECT * FROM payments WHERE idempotency_key = ?", (key,)).fetchone()
@@ -228,6 +238,7 @@ def create_payment_app(
     decline_above_cents: int = 1_000_000,
     lock_s: float = 10.0,
     faults: Optional[FaultInjector] = None,
+    api_token: str = "",
 ) -> FastAPI:
     log = logger or StructuredLogger("payment-service")
     faults = faults or FaultInjector()
@@ -236,13 +247,22 @@ def create_payment_app(
     app.state.store = store
     app.state.faults = faults
     install_http_common(app, log)
+    add_health_routes(app, "payment-service", [Check("paymentsDb", store.ping)])
+    expected = f"Bearer {api_token}".encode("utf-8") if api_token else b""
+
+    def require_token(authorization: Annotated[Optional[str], Header(include_in_schema=False)] = None) -> None:
+        if not expected:
+            return
+        if authorization is None or not hmac.compare_digest(authorization.encode("utf-8"), expected):
+            raise ApiError(401, "UNAUTHORIZED", "token lipsă sau invalid", headers={"WWW-Authenticate": "Bearer"})
 
     @app.post(
         "/v1/payments",
         status_code=201,
-        openapi_extra=header_docs(idempotency_required=True),
+        openapi_extra=header_docs(idempotency_required=True, bearer_auth=True),
+        dependencies=[Depends(require_token)],
         response_model=PaymentResponse,
-        responses=error_responses(400, 409, 422, 503, 504),
+        responses=error_responses(400, 401, 409, 422, 503, 504),
         summary="Efectuează o plată (idempotent după Idempotency-Key)",
     )
     def create_payment(
@@ -299,8 +319,9 @@ def create_payment_app(
 
     @app.get(
         "/v1/payments/{idempotency_key}",
+        dependencies=[Depends(require_token)],
         response_model=PaymentResponse,
-        responses=error_responses(404, 409, 422),
+        responses=error_responses(401, 404, 409, 422),
         summary="Starea unei plăți după cheia de idempotență (reconciliere)",
     )
     def get_payment(idempotency_key: str) -> PaymentResponse:
@@ -319,8 +340,11 @@ def create_app_from_env() -> FastAPI:
     from .config import load_settings
 
     s = load_settings()
+    # Doar pentru demonstrații (scenariul „worker saturat”): latență înainte de commit, pentru fiecare cerere.
+    latency_s = float(os.environ.get("SDS_PAYMENT_FAULT_LATENCY_MS", "0")) / 1000
+    faults = FaultInjector(latency_s=latency_s, latency_count=10**12 if latency_s > 0 else 0)
     return create_payment_app(PaymentStore(s.payment_db), decline_above_cents=s.payment_decline_above_cents,
-                              lock_s=s.payment_lock_s)
+                              lock_s=s.payment_lock_s, faults=faults, api_token=s.payment_api_token)
 
 
 def main() -> None:  # pragma: no cover - punct de intrare

@@ -7,3 +7,5 @@ data/
 *.db-wal
 *.db-shm
 .env
+secrets/*
+!secrets/README.md

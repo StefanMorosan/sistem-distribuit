@@ -1,0 +1,79 @@
+# CI (increment 4): fiecare push și pull request trece prin teste, verificarea contractelor și un test cap la cap
+# al sistemului containerizat. Un job eșuat blochează integrarea modificării.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["lab*-v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: teste (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Redis pentru testele cu rețea reală
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends redis-server
+      - name: Dependențe
+        run: pip install -r requirements-dev.txt
+      - name: Configurația implicită este validă
+        run: PYTHONPATH=src python -m sds.config > /dev/null
+      - name: Codul corespunde contractelor
+        run: python scripts/export_openapi.py --check
+      - name: Teste
+        run: python -m pytest -q
+
+  containers:
+    name: sistem containerizat (compose + smoke test)
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SDS_VERSION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Secrete de test (generate în job, nu se păstrează)
+        run: python scripts/generate_secrets.py
+      - name: Build
+        run: docker compose build
+      - name: Pornire și așteptare healthy
+        run: docker compose up -d --wait --wait-timeout 120
+      - name: Smoke test cap la cap
+        run: |
+          pip install "httpx==0.28.1"
+          python scripts/smoke_test.py --timeout 60
+      - name: Scenariu de eșec - o instanță Order API oprită
+        run: |
+          docker compose stop order-api-1
+          python scripts/smoke_test.py --timeout 60 || (docker compose ps; exit 1)
+          docker compose start order-api-1
+      - name: Diagnostic la eșec
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --no-log-prefix | python scripts/trace.py --summary
+          docker compose logs --tail 200
+      - name: Oprire
+        if: always()
+        run: docker compose down -v

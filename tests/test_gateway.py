@@ -29,26 +29,35 @@ def test_requests_are_spread_across_healthy_backends():
 
 
 def test_least_outstanding_sends_less_traffic_to_slow_backend():
-    slow, fast = FakeBackend("b1", "slow", delay_s=0.1), FakeBackend("b2")
+    slow, fast = FakeBackend("b1", "slow", delay_s=0.2), FakeBackend("b2", "slow", delay_s=0.005)
 
     async def scenario():
         _, client = gateway_for(slow, fast, attempt_timeout_s=0.5)
-        await asyncio.gather(*(client.get(f"/v1/orders/ORD-{i}") for i in range(20)))
+
+        async def later(i):
+            await asyncio.sleep(i * 0.01)  # cereri eșalonate, ca de la clienți independenți
+            return await client.get(f"/v1/orders/ORD-{i}")
+
+        await asyncio.gather(*(later(i) for i in range(40)))
 
     run(scenario())
-    assert slow.calls < fast.calls
+    assert slow.calls * 3 < fast.calls
 
 
 def test_bulkhead_overflows_to_other_backend():
-    slow, fast = FakeBackend("b1", "slow", delay_s=0.1), FakeBackend("b2")
+    slow, fast = FakeBackend("b1", "slow", delay_s=0.3), FakeBackend("b2", "slow", delay_s=0.3)
 
     async def scenario():
-        _, client = gateway_for(slow, fast, backend_max_inflight=1, attempt_timeout_s=0.5, balancing="round_robin")
-        return await asyncio.gather(*(client.get(f"/v1/orders/ORD-{i}") for i in range(6)))
+        _, client = gateway_for(slow, fast, backend_max_inflight=2, attempt_timeout_s=1.0, balancing="round_robin")
+        return await asyncio.gather(*(client.get(f"/v1/orders/ORD-{i}") for i in range(5)))
 
     responses = run(scenario())
-    assert all(r.status_code == 200 for r in responses)
-    assert slow.calls == 1  # instanța lentă are un singur loc; restul cererilor merg la b2
+    statuses = sorted(r.status_code for r in responses)
+    # Capacitate totală 2 + 2: patru cereri sunt servite, a cincea nu are loc la nicio instanță.
+    assert statuses == [200, 200, 200, 200, 503]
+    assert slow.calls == 2 and fast.calls == 2
+    rejected = [r for r in responses if r.status_code == 503][0]
+    assert rejected.json()["error"]["code"] == "NO_BACKEND_AVAILABLE"
 
 
 # ------------------------------------------------------------------ timeout și retry

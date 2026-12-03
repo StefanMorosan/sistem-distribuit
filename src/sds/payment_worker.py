@@ -18,14 +18,23 @@ Increment 3:
   iar o pană lungă ar trimite comenzi valide în dead letter;
 - după înregistrarea rezultatului plății, worker-ul invalidează cheia comenzii din cache-ul partajat.
 
-Rulare: `python -m sds.payment_worker` (oprire cu Ctrl+C: anulare cooperativă, fără mesaje pierdute).
+Increment 4: worker-ul nu are API HTTP, dar expune `GET /health/live` și `GET /health/ready` pe
+`SDS_WORKER_HEALTH_PORT` (implicit 8003; 0 = dezactivat). Readiness include backlog-ul din broker
+(`ready`, `leased`, `dead`) și outbox-ul nepublicat, adică exact ce trebuie privit când worker-ul nu ține pasul.
+Circuitul deschis către Payment Service face worker-ul `degraded` (în pauză), nu `not_ready`.
+
+Rulare: `python -m sds.payment_worker` (oprire cu Ctrl+C sau SIGTERM: anulare cooperativă, fără mesaje pierdute).
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import random
 import signal
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
 
 from .broker import Broker
@@ -33,6 +42,7 @@ from .cache import CacheInvalidator
 from .config import Settings, load_settings
 from .consumer import PermanentEffectError, TransientEffectError, process_one
 from .deadline import CancelToken, Deadline
+from .health import Check, HealthEndpoints
 from .logs import StructuredLogger
 from .order_service import OrderRepository, payment_key_for, relay_outbox
 from .payment_client import PaymentClient, RetryPolicy
@@ -112,15 +122,77 @@ def build_worker(settings: Settings, *, cancel: CancelToken, logger: Optional[St
                                                        result=f"{old}->{new}", backend=name),
         )
         client = PaymentClient.for_url(settings.payment_base_url, policy=policy, logger=log, rng=random.Random(),
-                                       breaker=breaker)
+                                       breaker=breaker, api_token=settings.payment_api_token)
     invalidator = CacheInvalidator.from_url(settings.cache_url, logger=log)
     effect = PaymentEffect(repo, client, deadline_s=settings.rpc_deadline_s, cancel=cancel, invalidator=invalidator)
     return broker, repo, effect, Producer(broker, log), log
 
 
+class WorkerHealthServer:
+    """Server HTTP minimal (biblioteca standard) pentru sondele de sănătate ale worker-ului."""
+
+    def __init__(self, port: int, health: HealthEndpoints, host: str = "0.0.0.0") -> None:
+        endpoints = health
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - nume impus de http.server
+                if self.path == "/health/live":
+                    code, body = 200, endpoints.live()
+                elif self.path == "/health/ready":
+                    code, body = asyncio.run(endpoints.ready())
+                else:
+                    code, body = 404, {"error": {"code": "NOT_FOUND", "message": "doar /health/live și /health/ready"}}
+                payload = json.dumps(body).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args) -> None:  # sondele nu se loghează
+                return None
+
+        self._server = ThreadingHTTPServer((host, port), Handler)
+        self._server.daemon_threads = True
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def start(self) -> "WorkerHealthServer":
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def worker_health(broker: Broker, repo: OrderRepository, effect: PaymentEffect) -> HealthEndpoints:
+    def backlog() -> dict:
+        stats = broker.stats()
+        return {"ready": stats["ready"], "leased": stats["leased"], "dead": stats["dead"],
+                "outboxPending": repo.pending_outbox_count()}
+
+    def payment_circuit() -> dict:
+        if not effect.available():
+            raise RuntimeError("circuitul către Payment Service este deschis; worker-ul este în pauză")
+        breaker = effect._client.breaker
+        return {"circuit": breaker.state if breaker else "disabled"}
+
+    return HealthEndpoints("payment-worker", [
+        Check("broker", broker.ping),
+        Check("ordersDb", repo.ping),
+        Check("backlog", backlog),
+        Check("paymentService", payment_circuit, required=False),
+    ])
+
+
 def run_worker(settings: Settings, *, cancel: CancelToken, logger: Optional[StructuredLogger] = None) -> None:
     broker, repo, effect, producer, log = build_worker(settings, cancel=cancel, logger=logger)
-    log.event("worker_started", result="running")
+    health_server = None
+    if settings.worker_health_port:
+        health_server = WorkerHealthServer(settings.worker_health_port, worker_health(broker, repo, effect),
+                                           host=settings.bind_host).start()
+    log.event("worker_started", result="running", healthPort=health_server.port if health_server else None)
     try:
         paused = False
         while not cancel.cancelled:
@@ -137,6 +209,8 @@ def run_worker(settings: Settings, *, cancel: CancelToken, logger: Optional[Stru
             if process_one(broker, effect, log) is None:
                 cancel.wait(settings.worker_poll_interval_s)
     finally:
+        if health_server is not None:
+            health_server.stop()
         broker.close()
         log.event("worker_stopped", result="stopped")
 

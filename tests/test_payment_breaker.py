@@ -92,7 +92,7 @@ def test_worker_pauses_instead_of_burning_delivery_attempts(tmp_path, logs):
         "SDS_RPC_DEADLINE_S": "1", "SDS_RPC_ATTEMPT_TIMEOUT_S": "0.2", "SDS_RPC_BASE_BACKOFF_S": "0.01",
         "SDS_RPC_MAX_BACKOFF_S": "0.02", "SDS_WORKER_POLL_INTERVAL_S": "0.05", "SDS_BASE_BACKOFF_S": "0.05",
         "SDS_MAX_BACKOFF_S": "0.05", "SDS_MAX_ATTEMPTS": "5", "SDS_PAYMENT_BREAKER_MIN_CALLS": "3",
-        "SDS_PAYMENT_BREAKER_OPEN_S": "30",
+        "SDS_PAYMENT_BREAKER_OPEN_S": "30", "SDS_WORKER_HEALTH_PORT": "0",
     }
     settings = load_settings(env)
     broker = Broker(settings.broker_db)

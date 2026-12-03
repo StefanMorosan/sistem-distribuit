@@ -204,6 +204,19 @@ class Broker:
             ).fetchone()
         return dict(row) if row else None
 
+    def ping(self) -> None:
+        """Verificare ieftină pentru readiness: baza răspunde. Fără efecte."""
+        with self._lock:
+            self._conn.execute("SELECT 1").fetchone()
+
+    def stats(self) -> dict:
+        """Numărul de mesaje pe stări: backlog-ul (`ready`), în procesare (`leased`), dead letter (`dead`)."""
+        with self._lock:
+            rows = self._conn.execute("SELECT status, COUNT(*) FROM messages GROUP BY status").fetchall()
+        counts = {"ready": 0, "leased": 0, "acked": 0, "dead": 0}
+        counts.update({status: n for status, n in rows})
+        return counts
+
     def dead_letters(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(

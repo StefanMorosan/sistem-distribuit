@@ -1,0 +1,93 @@
+# Dovezi increment 4 — scenarii de eșec pe sistemul containerizat
+versiune=lab4-dev, imagine de bază=local/python:3.13-slim, redis=local/redis:7
+
+## Pornire
+
+   $ docker compose up -d --build --wait --wait-timeout 180
+   toate serviciile healthy în 13.2 s: {'gateway-1': 'healthy', 'order-api-1-1': 'healthy', 'order-api-2-1': 'healthy', 'payment-service-1': 'healthy', 'payment-worker-1': 'healthy', 'redis-1': 'healthy'}
+
+## Scenariul A — latență injectată în order-api-1 (800 ms la fiecare GET), sub încărcare
+
+- Stare inițială: containere {'gateway-1': 'healthy', 'order-api-1-1': 'healthy', 'order-api-2-1': 'healthy', 'payment-service-1': 'healthy', 'payment-worker-1': 'healthy', 'redis-1': 'healthy'}
+- Circuite: b1=closed (0 cereri, 0 eșecuri), b2=closed (0 cereri, 0 eșecuri)
+   încărcare de referință: 1474 cereri în 6 s, succes 100.0%, p50=27.9 p95=61.9 p99=86.1 max=141.6 ms
+- Injectare:
+   $ B1_FAULT_LATENCY_MS=800 docker compose up -d --wait order-api-1
+- Starea containerului după injectare: order-api-1=healthy (lent, dar viu și pregătit: readiness verifică dependențele, nu viteza)
+   încărcare cu b1 lentă: 1551 cereri în 8 s, succes 100.0%, p50=32.6 p95=64.4 p99=485.7 max=562.9 ms
+- Circuite după încărcare: b1=open (697 cereri, 11 eșecuri), b2=closed (2098 cereri, 0 eșecuri)
+- Recuperare: eliminarea latenței (containerul este recreat cu configurația implicită)
+   $ docker compose up -d --wait order-api-1
+   încărcare după recuperare: 1242 cereri în 5 s, succes 100.0%, p50=27.9 p95=64.0 p99=103.3 max=134.0 ms
+- Stare finală: circuite b1=closed (1273 cereri, 11 eșecuri), b2=closed (2660 cereri, 0 eșecuri)
+
+## Scenariul B — Payment Service indisponibil (container oprit)
+
+- Stare inițială: worker=ready, backlog={'status': 'up', 'required': True, 'latencyMs': 10.4, 'ready': 0, 'leased': 0, 'dead': 0, 'outboxPending': 0}
+- Injectare:
+   $ docker compose stop payment-service
+   10 comenzi trimise prin gateway (corr-b-0 ... corr-b-9): toate au primit 202
+- Observat după 8 s: worker=degraded, paymentService={'status': 'down', 'required': False, 'error': 'RuntimeError', 'latencyMs': 0.2}
+   backlog={'status': 'up', 'required': True, 'latencyMs': 0.7, 'ready': 10, 'leased': 0, 'dead': 0, 'outboxPending': 0}, stări comenzi={'accepted': 10}
+   containere: payment-worker=healthy (degraded = pregătit, dar în pauză; nu este repornit inutil)
+- Recuperare:
+   $ docker compose start payment-service
+- Stare finală la 2.9 s după repornire (indisponibil 9 s): stări={'paid': 10}, worker=ready, backlog={'status': 'up', 'required': True, 'latencyMs': 0.8, 'ready': 0, 'leased': 0, 'dead': 0, 'outboxPending': 0}
+   evenimente worker: circuit_state_changed(closed->open), worker_paused(circuit_open), circuit_state_changed(open->half_open), worker_resumed(circuit_half_open), circuit_state_changed(half_open->open), worker_paused(circuit_open), circuit_state_changed(open->half_open), worker_resumed(circuit_half_open), circuit_state_changed(half_open->closed)
+
+### Diagnostic: fluxul corr-b-0, din log-urile tuturor containerelor
+
+   $ docker compose logs --no-log-prefix | python scripts/trace.py corr-b-0
+14 evenimente, componente: gateway, order-api, payment-service, payment-worker
+
+20:08:38.191  INFO    order-api        order_accepted             ORD-05ccdf550cf7                  f716fe6e-c2b3-5bac-9867-c41edf16b56b
+20:08:38.192  INFO    order-api        message_published          inserted                          f716fe6e-c2b3-5bac-9867-c41edf16b56b
+20:08:38.193  INFO    order-api        http_request               202                        4.8ms  b-756950ac-23c3-4902-9622-7ea8c7575d9f method=POST path=/v1/orders httpStatus=202
+20:08:38.194  INFO    gateway          gateway_request            202                        7.3ms   method=POST path=/v1/orders backend=b2 cache=BYPASS attempts=1
+20:08:38.195  INFO    gateway          http_request               202                        7.7ms  b-756950ac-23c3-4902-9622-7ea8c7575d9f method=POST path=/v1/orders httpStatus=202
+20:08:38.383  WARNING payment-worker   rpc_attempt                retry                      2.3ms ERR=PAYMENT_SERVICE_UNREACHABLE  pay-ORD-05ccdf550cf7 attempt=1
+20:08:38.497  WARNING payment-worker   rpc_attempt                retry                      1.8ms ERR=PAYMENT_SERVICE_UNREACHABLE  pay-ORD-05ccdf550cf7 attempt=2
+20:08:38.757  WARNING payment-worker   rpc_attempt                exhausted                  1.9ms ERR=PAYMENT_SERVICE_UNREACHABLE  pay-ORD-05ccdf550cf7 attempt=3
+20:08:38.758  WARNING payment-worker   effect_failed_transient    retry_scheduled:retry    377.9ms ERR=PAYMENT_SERVICE_UNAVAILABLE  f716fe6e-c2b3-5bac-9867-c41edf16b56b
+20:08:49.662  INFO    payment-service  payment_processed          captured                   3.8ms  pay-ORD-05ccdf550cf7
+20:08:49.662  INFO    payment-service  http_request               201                        4.9ms  pay-ORD-05ccdf550cf7 method=POST path=/v1/payments httpStatus=201
+20:08:49.663  INFO    payment-worker   rpc_attempt                captured                   6.0ms  pay-ORD-05ccdf550cf7 attempt=1
+20:08:49.665  INFO    payment-worker   cache_invalidated          ORD-05ccdf550cf7
+20:08:49.665  INFO    payment-worker   message_processed          applied:attempt=2          8.3ms  f716fe6e-c2b3-5bac-9867-c41edf16b56b
+
+## Scenariul C — worker saturat: fiecare plată durează 1 s
+
+   $ PAYMENT_FAULT_LATENCY_MS=1000 docker compose up -d --wait payment-service
+- Stare inițială: 1 worker, backlog={'status': 'up', 'required': True, 'latencyMs': 1.0, 'ready': 0, 'leased': 0, 'dead': 0, 'outboxPending': 0}
+- Injectare: 60 de comenzi trimise deodată (sosesc mai repede decât le poate plăti un worker)
+- Observat cu 1 worker (t s, mesaje în așteptare): [(1.0, 58), (2.4, 57), (3.7, 55), (5.1, 54), (6.5, 53), (7.9, 51), (9.4, 50), (10.7, 48), (12.1, 47), (13.4, 46)]
+   plătite până acum: 13/60 (~0.93 comenzi/s)
+- Recuperare: scalare la 4 worker-i (consumă din același broker; lease-ul atomic împiedică dublarea)
+   $ PAYMENT_FAULT_LATENCY_MS=1000 docker compose up -d --wait --no-deps --scale payment-worker=4 payment-worker
+- Observat cu 4 worker-i (t s, mesaje în așteptare): [(20.4, 24), (21.8, 19), (23.6, 12), (25.1, 7), (26.6, 0), (28.1, 0)]
+   restul de 31 comenzi plătite în 8.5 s (~3.67 comenzi/s)
+- Stare finală: stări={'paid': 60}, backlog={'status': 'up', 'required': True, 'latencyMs': 0.7, 'ready': 0, 'leased': 0, 'dead': 0, 'outboxPending': 0}
+   plăți în payments.db: 285 pentru 285 comenzi distincte (fără plăți duble cu 4 worker-i)
+- Revenire la configurația implicită:
+   $ docker compose up -d --wait --no-deps --scale payment-worker=1 payment-worker
+   $ docker compose up -d --wait payment-service
+
+## Rezumatul erorilor din log-uri, la final (trace.py --summary)
+
+14693 evenimente JSON
+
+Niveluri pe componentă:
+  gateway            INFO     9917
+  gateway            WARNING  16
+  order-api          INFO     3966
+  payment-worker     INFO     771
+  payment-worker     WARNING  23
+
+Erori (componentă, eveniment, cod):
+      11  payment-worker / rpc_attempt / PAYMENT_SERVICE_UNREACHABLE
+      11  gateway / upstream_attempt_failed / UPSTREAM_TIMEOUT
+       5  payment-worker / effect_failed_transient / PAYMENT_SERVICE_UNAVAILABLE
+
+## Oprire
+
+   $ docker compose down -v

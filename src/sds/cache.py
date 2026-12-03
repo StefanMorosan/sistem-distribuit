@@ -85,6 +85,9 @@ class MemoryCache:
     async def delete(self, key: str) -> None:
         self._data.pop(key, None)
 
+    async def ping(self) -> None:
+        return None
+
 
 class RedisCache:
     """Cache partajat în Redis. TTL-ul este aplicat de Redis (PX), deci expirarea nu depinde de gateway."""
@@ -111,6 +114,9 @@ class RedisCache:
 
     async def close(self) -> None:
         await self._r.aclose()
+
+    async def ping(self) -> None:
+        await self._r.ping()
 
 
 class SafeCache:
@@ -146,6 +152,11 @@ class SafeCache:
 
     async def delete(self, key: str) -> None:
         await self._call("delete", lambda: self.inner.delete(key))
+
+    async def ping(self) -> dict:
+        """Pentru readiness: întreabă direct cache-ul, fără să afecteze circuitul sau statisticile."""
+        await asyncio.wait_for(self.inner.ping(), timeout=self._timeout)
+        return {"backend": type(self.inner).__name__, "circuit": self.breaker.state}
 
     def snapshot(self) -> dict:
         return {"backend": type(self.inner).__name__, "breaker": self.breaker.snapshot(), **self.stats}

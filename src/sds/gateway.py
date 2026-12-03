@@ -36,6 +36,7 @@ from fastapi import FastAPI, Request, Response
 from .cache import SafeCache, build_cache, max_age_of, order_key, stale_key
 from .deadline import TIMEOUT_HEADER, Deadline
 from .http_common import CORRELATION_HEADER, correlation_id_of, deadline_of, error_response, install_http_common
+from .health import Check, add_health_routes
 from .logs import StructuredLogger
 from .resilience import CircuitBreaker, ConcurrencyLimiter, Overloaded, SingleFlight
 
@@ -373,6 +374,19 @@ def create_gateway_app(gateway: Gateway) -> FastAPI:
                   lifespan=lifespan)
     app.state.gateway = gateway
     install_http_common(app, gateway.log)
+
+    async def backends_check() -> dict:
+        # Citește starea circuitelor fără să consume proba half-open (nu apelează allow()).
+        states = {b.name: (b.breaker.state if b.breaker else "disabled") for b in gateway.balancer.backends}
+        available = [n for n, st in states.items() if st != "open"]
+        if not available:
+            raise RuntimeError("toate instanțele au circuitul deschis")
+        return {"available": len(available), "total": len(states), "circuits": states}
+
+    checks = [Check("backends", backends_check)]
+    if gateway.cache is not None:
+        checks.append(Check("cache", gateway.cache.ping, required=False))
+    add_health_routes(app, "gateway", checks)
 
     @app.get("/gateway/status", include_in_schema=False)
     async def status() -> dict:

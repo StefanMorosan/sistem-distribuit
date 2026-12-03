@@ -3,7 +3,7 @@
   "info": {
     "title": "Payment Service",
     "description": "Serviciu extern de plăți. Contract: contracts/payment-service.v1.md",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/v1/payments": {
@@ -57,6 +57,15 @@
               "maximum": 60000
             },
             "description": "Bugetul rămas al apelantului, în ms. 0 -> 504 DEADLINE_EXCEEDED fără efect."
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "`Bearer <token>`. Obligatoriu când serviciul are configurat SDS_PAYMENT_API_TOKEN (întotdeauna în mediul containerizat); altfel 401 UNAUTHORIZED."
           }
         ],
         "requestBody": {
@@ -89,6 +98,16 @@
               }
             },
             "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
           },
           "409": {
             "content": {
@@ -158,6 +177,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
           },
           "404": {
             "content": {

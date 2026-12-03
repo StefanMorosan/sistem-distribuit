@@ -110,6 +110,14 @@ class OrderRepository:
             else:
                 c.execute("COMMIT")
 
+    def ping(self) -> None:
+        with self._connect() as c:
+            c.execute("SELECT 1").fetchone()
+
+    def pending_outbox_count(self) -> int:
+        with self._connect() as c:
+            return c.execute("SELECT COUNT(*) FROM outbox WHERE published_at IS NULL").fetchone()[0]
+
     # ------------------------------------------------------------------ comenzi + outbox
     def create_or_get(self, idempotency_key: str, req_hash: str, amount_cents: int, currency: str,
                       correlation_id: str) -> tuple[OrderRecord, bool]:

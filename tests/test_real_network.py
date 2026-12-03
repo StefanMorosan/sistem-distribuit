@@ -95,7 +95,7 @@ def test_full_system_over_http_with_worker_process_loop(tmp_path, payment_server
         "SDS_BROKER_DB": str(tmp_path / "broker.db"), "SDS_ORDERS_DB": str(tmp_path / "orders.db"),
         "SDS_PAYMENT_BASE_URL": payment_server.base_url, "SDS_VISIBILITY_TIMEOUT_S": "10",
         "SDS_RPC_DEADLINE_S": "3", "SDS_RPC_ATTEMPT_TIMEOUT_S": "0.3", "SDS_RPC_BASE_BACKOFF_S": "0.05",
-        "SDS_RPC_MAX_BACKOFF_S": "0.1", "SDS_WORKER_POLL_INTERVAL_S": "0.05",
+        "SDS_RPC_MAX_BACKOFF_S": "0.1", "SDS_WORKER_POLL_INTERVAL_S": "0.05", "SDS_WORKER_HEALTH_PORT": "0",
     }
     settings = load_settings(env)
     payment_server.faults.response_delay_s, payment_server.faults.response_delay_count = 1.0, 1

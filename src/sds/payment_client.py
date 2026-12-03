@@ -32,6 +32,11 @@ from .http_common import CORRELATION_HEADER, IDEMPOTENCY_HEADER, REPLAYED_HEADER
 from .logs import StructuredLogger
 from .resilience import CircuitBreaker
 
+# Un token greșit este o eroare de configurare, nu o respingere a plății: mesajul nu trebuie trimis în dead
+# letter (ar pierde comenzi valide). Rezultatul este `unavailable`, iar circuitul îl tratează ca serviciu bolnav,
+# deci worker-ul face pauză până la corectarea configurației (increment 4).
+AUTH_ERRORS = frozenset({"UNAUTHORIZED", "FORBIDDEN", "HTTP_401", "HTTP_403"})
+
 # Sub acest buget nu mai pornim o încercare: nu ar avea timp să primească răspuns.
 MIN_ATTEMPT_BUDGET_S = 0.05
 
@@ -81,9 +86,11 @@ class PaymentClient:
         rng: Optional[random.Random] = None,
         sleep: Optional[Callable[[float], None]] = None,
         breaker: Optional[CircuitBreaker] = None,
+        api_token: str = "",
     ) -> None:
         self._http = http
         self.breaker = breaker
+        self._auth = {"Authorization": f"Bearer {api_token}"} if api_token else {}
         self._policy = policy
         self._log = logger or StructuredLogger("payment-client")
         self._rng = rng or random.Random()
@@ -135,6 +142,7 @@ class PaymentClient:
                 IDEMPOTENCY_HEADER: idempotency_key,
                 CORRELATION_HEADER: correlation_id,
                 TIMEOUT_HEADER: str(int(timeout * 1000)),
+                **self._auth,
             }
             started = time.monotonic()
             retryable, maybe_executed, code, outcome = self._attempt(body, headers, timeout, attempt, ambiguous)
@@ -153,6 +161,10 @@ class PaymentClient:
                             duration_ms=elapsed_ms, error_code=code, attempt=attempt,
                             outcomeKnown=not maybe_executed)
             if not retryable:
+                if code in AUTH_ERRORS:
+                    self._log.event("rpc_unauthorized", level="ERROR", correlation_id=correlation_id,
+                                    request_id=idempotency_key, result="unavailable", error_code=code)
+                    return PaymentOutcome("unavailable", attempt, ambiguous=ambiguous, error_code=code)
                 return PaymentOutcome("rejected", attempt, ambiguous=ambiguous, error_code=code)
             if attempt < self._policy.max_attempts:
                 pause = min(self._policy.backoff(attempt, self._rng), deadline.remaining())
@@ -167,7 +179,7 @@ class PaymentClient:
         return PaymentOutcome("unavailable", attempt, error_code=last_error)
 
     _SICK = frozenset({"PAYMENT_SERVICE_UNREACHABLE", "PAYMENT_TIMEOUT", "PAYMENT_RESPONSE_LOST", "SERVICE_UNAVAILABLE",
-                       "OVERLOADED"})
+                       "OVERLOADED"}) | AUTH_ERRORS
 
     def _record_health(self, code: Optional[str], outcome: Optional[PaymentOutcome]) -> None:
         if self.breaker is None:
@@ -211,7 +223,7 @@ class PaymentClient:
         budget = deadline.remaining()
         if budget < MIN_ATTEMPT_BUDGET_S:
             return PaymentOutcome("unknown", 0, ambiguous=True, error_code="DEADLINE_EXCEEDED")
-        headers = {CORRELATION_HEADER: correlation_id, TIMEOUT_HEADER: str(int(budget * 1000))}
+        headers = {CORRELATION_HEADER: correlation_id, TIMEOUT_HEADER: str(int(budget * 1000)), **self._auth}
         try:
             resp = self._http.get(f"/v1/payments/{idempotency_key}", headers=headers, timeout=budget)
         except httpx.TransportError:

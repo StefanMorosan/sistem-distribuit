@@ -32,6 +32,7 @@ from .http_common import (
     request_hash,
     require_idempotency_key,
 )
+from .health import Check, add_health_routes
 from .logs import StructuredLogger
 from .order_service import IdempotencyConflict, OrderRecord, OrderRepository, relay_outbox
 from .producer import Producer
@@ -103,6 +104,17 @@ def create_order_app(repo: OrderRepository, broker: Broker, *, logger: Optional[
     app.state.broker = broker
     app.state.faults = faults
     install_http_common(app, log)
+
+    def outbox_check() -> dict:
+        return {"pending": repo.pending_outbox_count()}
+
+    # Broker-ul este o dependență opțională: fără el, comenzile intră în outbox (increment 2), deci instanța
+    # rămâne utilă și nu trebuie scoasă din trafic, doar raportată `degraded`.
+    add_health_routes(app, "order-api", [
+        Check("ordersDb", repo.ping),
+        Check("outbox", outbox_check),
+        Check("broker", lambda: broker.ping(), required=False),
+    ])
 
     @app.post(
         "/v1/orders",

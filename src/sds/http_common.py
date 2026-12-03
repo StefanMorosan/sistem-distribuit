@@ -50,7 +50,7 @@ class ErrorResponse(BaseModel):
     error: ErrorInfo
 
 
-def header_docs(*, idempotency_required: bool) -> dict:
+def header_docs(*, idempotency_required: bool, bearer_auth: bool = False) -> dict:
     """Documentează în OpenAPI antetele transversale. Validarea lor se face în cod (pentru coduri de eroare
     proprii, de ex. 400 IDEMPOTENCY_KEY_REQUIRED în loc de 422 generic), de aceea sunt descrise explicit aici."""
     params = [
@@ -61,6 +61,12 @@ def header_docs(*, idempotency_required: bool) -> dict:
          "schema": {"type": "integer", "minimum": 0, "maximum": 60000},
          "description": "Bugetul rămas al apelantului, în ms. 0 -> 504 DEADLINE_EXCEEDED fără efect."},
     ]
+    if bearer_auth:
+        params.append({
+            "name": "Authorization", "in": "header", "required": False, "schema": {"type": "string"},
+            "description": "`Bearer <token>`. Obligatoriu când serviciul are configurat SDS_PAYMENT_API_TOKEN "
+                           "(întotdeauna în mediul containerizat); altfel 401 UNAUTHORIZED.",
+        })
     if idempotency_required:
         params.insert(0, {
             "name": IDEMPOTENCY_HEADER, "in": "header", "required": True,
@@ -167,9 +173,14 @@ def install_http_common(app: FastAPI, logger: StructuredLogger) -> None:
                     error_code = f"INTERNAL_ERROR:{type(exc).__name__}"
         response.headers[CORRELATION_HEADER] = cid
         status = response.status_code
+        # Sondele de sănătate rulează la câteva secunde: la INFO ar îneca log-urile utile.
+        if request.url.path.startswith("/health/"):
+            level = "DEBUG" if status < 500 else "WARNING"
+        else:
+            level = "INFO" if status < 500 else "ERROR"
         logger.event(
             "http_request",
-            level="INFO" if status < 500 else "ERROR",
+            level=level,
             correlation_id=cid,
             request_id=request.headers.get(IDEMPOTENCY_HEADER) if is_safe_id(request.headers.get(IDEMPOTENCY_HEADER)) else None,
             result=str(status),
