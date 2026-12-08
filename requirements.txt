@@ -4,3 +4,6 @@ pydantic==2.13.5
 uvicorn==0.54.0
 httpx==0.28.1
 redis==8.2.0
+# Agentul de mesaje pe gRPC (proiectul 1, partea 2). Codul generat din .proto este în repository.
+grpcio==1.86.0
+protobuf==7.36.1

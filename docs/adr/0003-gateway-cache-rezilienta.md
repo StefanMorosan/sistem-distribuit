@@ -26,6 +26,14 @@ Order API rulează în mai multe instanțe, iar clienții citesc repetat starea 
 | TTL fix pentru toate | Lung: clientul vede `accepted` mult după plată. Scurt: cache inutil pentru comenzile finalizate, care sunt majoritatea. |
 | Coadă nelimitată | Experimentul `overload-unprotected`: p50 2,6 s, p99 6,5 s pentru toți. |
 
+## Ipoteze
+
+- Citirile sunt mult mai frecvente decât scrierile, iar comenzile în stare finală nu se mai schimbă.
+- O instanță lentă se vede prin cereri în curs care se acumulează și prin timeout-uri, nu neapărat prin erori explicite.
+- Instanțele Order API sunt interschimbabile: orice instanță poate servi orice cerere, pentru că starea este în baza de date comună.
+- Redis este o optimizare, nu o sursă de adevăr: când lipsește, sistemul rămâne corect, doar mai lent.
+- Încărcarea măsurată pe mașina de test este reprezentativă pentru alegerea limitelor de concurență.
+
 ## Consecințe
 
 - Gateway-ul devine punct de trecere unic; redundanța lui ține de increment 4.

@@ -3,7 +3,7 @@
   "info": {
     "title": "Order API",
     "description": "Punctul de intrare al sistemului. Contract: contracts/order-api.v1.md",
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "paths": {
     "/v1/orders": {
@@ -77,6 +77,12 @@
                 "schema": {
                   "$ref": "#/components/schemas/OrderAccepted"
                 }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string",
+                  "description": "aceleași câmpuri, ca elemente XML"
+                }
               }
             }
           },
@@ -89,6 +95,16 @@
               }
             },
             "description": "Bad Request"
+          },
+          "406": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Acceptable"
           },
           "409": {
             "content": {
@@ -121,9 +137,197 @@
             "description": "Gateway Timeout"
           }
         }
+      },
+      "get": {
+        "summary": "O pagină de comenzi (offset, limit)",
+        "operationId": "list_orders_v1_orders_get",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderPage"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string",
+                  "description": "aceleași câmpuri, ca elemente XML"
+                }
+              }
+            }
+          },
+          "406": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        }
       }
     },
     "/v1/orders/{order_id}": {
+      "put": {
+        "summary": "Înregistrează o comandă cu id ales de client (idempotent prin URL)",
+        "operationId": "put_order_v1_orders__order_id__put",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:\\-]{1,64}$",
+              "title": "Order Id"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:\\-]{1,128}$"
+            },
+            "description": "Propagat în log-uri, mesaje și apelurile următoare. Generat dacă lipsește sau este invalid."
+          },
+          {
+            "name": "X-Timeout-Ms",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            },
+            "description": "Bugetul rămas al apelantului, în ms. 0 -> 504 DEADLINE_EXCEEDED fără efect."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAccepted"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string",
+                  "description": "aceleași câmpuri, ca elemente XML"
+                }
+              }
+            }
+          },
+          "406": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          },
+          "200": {
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string",
+                  "description": "aceleași câmpuri, ca elemente XML"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAccepted"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
+      },
       "get": {
         "summary": "Starea unei comenzi",
         "operationId": "get_order_v1_orders__order_id__get",
@@ -146,6 +350,12 @@
                 "schema": {
                   "$ref": "#/components/schemas/OrderView"
                 }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string",
+                  "description": "aceleași câmpuri, ca elemente XML"
+                }
               }
             }
           },
@@ -158,6 +368,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Acceptable"
           },
           "422": {
             "content": {
@@ -309,6 +529,37 @@
           "createdAt"
         ],
         "title": "OrderAccepted"
+      },
+      "OrderPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "offset",
+          "limit",
+          "total"
+        ],
+        "title": "OrderPage"
       },
       "OrderView": {
         "properties": {

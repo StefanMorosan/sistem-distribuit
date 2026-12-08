@@ -130,22 +130,52 @@ class OrderRepository:
                 return _record(row), False
 
             order_id = f"ORD-{uuid.uuid4().hex[:12]}"
-            message_id = message_id_for(order_id)
-            envelope = validate(build_message(
-                "order.submitted", correlation_id,
-                {"orderId": order_id, "amountCents": amount_cents, "currency": currency},
-                message_id=message_id,
-            ))
-            now = _utc_now()
-            c.execute(
-                """INSERT INTO order_requests (order_id, idempotency_key, request_hash, amount_cents, currency,
-                   correlation_id, message_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (order_id, idempotency_key, req_hash, amount_cents, currency, correlation_id, message_id, now),
-            )
-            c.execute("INSERT INTO outbox (message_id, body, created_at) VALUES (?, ?, ?)",
-                      (message_id, json.dumps(envelope, ensure_ascii=False), now))
+            return self._insert(c, order_id, idempotency_key, req_hash, amount_cents, currency, correlation_id), True
+
+    def put(self, order_id: str, req_hash: str, amount_cents: int, currency: str,
+            correlation_id: str) -> tuple[OrderRecord, bool]:
+        """PUT /v1/orders/{orderId}: clientul alege identificatorul, deci URL-ul este cheia de idempotență.
+
+        (comanda, True) = creată acum; (comanda, False) = aceeași cerere repetată.
+        IdempotencyConflict = id-ul există deja cu alt conținut sau a fost creat prin POST.
+        O comandă acceptată nu se modifică prin PUT: plata ei poate fi deja în curs.
+        """
+        key = f"put:{order_id}"
+        with self._tx() as c:
             row = c.execute("SELECT * FROM order_requests WHERE order_id = ?", (order_id,)).fetchone()
-            return _record(row), True
+            if row is not None:
+                if row["idempotency_key"] != key or row["request_hash"] != req_hash:
+                    raise IdempotencyConflict(order_id)
+                return _record(row), False
+            return self._insert(c, order_id, key, req_hash, amount_cents, currency, correlation_id), True
+
+    def _insert(self, c: sqlite3.Connection, order_id: str, idempotency_key: str, req_hash: str,
+                amount_cents: int, currency: str, correlation_id: str) -> OrderRecord:
+        """Comanda și evenimentul ei, în tranzacția deschisă de apelant (transactional outbox)."""
+        message_id = message_id_for(order_id)
+        envelope = validate(build_message(
+            "order.submitted", correlation_id,
+            {"orderId": order_id, "amountCents": amount_cents, "currency": currency},
+            message_id=message_id,
+        ))
+        now = _utc_now()
+        c.execute(
+            """INSERT INTO order_requests (order_id, idempotency_key, request_hash, amount_cents, currency,
+               correlation_id, message_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (order_id, idempotency_key, req_hash, amount_cents, currency, correlation_id, message_id, now),
+        )
+        c.execute("INSERT INTO outbox (message_id, body, created_at) VALUES (?, ?, ?)",
+                  (message_id, json.dumps(envelope, ensure_ascii=False), now))
+        row = c.execute("SELECT * FROM order_requests WHERE order_id = ?", (order_id,)).fetchone()
+        return _record(row)
+
+    def list(self, offset: int, limit: int) -> tuple[list[OrderRecord], int]:
+        """O pagină de comenzi, în ordinea înregistrării, plus numărul total (GET /v1/orders?offset=&limit=)."""
+        with self._connect() as c:
+            total = c.execute("SELECT COUNT(*) FROM order_requests").fetchone()[0]
+            rows = c.execute("SELECT * FROM order_requests ORDER BY created_at, order_id LIMIT ? OFFSET ?",
+                             (limit, offset)).fetchall()
+        return [_record(r) for r in rows], total
 
     def get(self, order_id: str) -> Optional[OrderRecord]:
         with self._connect() as c:

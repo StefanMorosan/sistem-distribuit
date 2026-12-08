@@ -157,6 +157,13 @@ class FakeBackend(httpx.AsyncBaseTransport):
         path = request.url.path
         if request.method == "POST":
             return httpx.Response(202, json={"orderId": "ORD-1", "status": "accepted", "from": self.name})
+        if request.method == "PUT":
+            return httpx.Response(201, json={"orderId": path.rsplit("/", 1)[1], "status": "accepted", "from": self.name})
+        if "xml" in request.headers.get("accept", ""):
+            order_id = path.rsplit("/", 1)[1]
+            body = f"<order><orderId>{order_id}</orderId><status>{self.order_status}</status><from>{self.name}</from></order>"
+            return httpx.Response(200, content=body.encode(), headers={
+                "Content-Type": "application/xml", "Cache-Control": self.cache_control, "Vary": "Accept"})
         if path == "/v1/orders/missing":
             return httpx.Response(404, json={"error": {"code": "ORDER_NOT_FOUND", "message": "x", "correlationId": None}})
         return httpx.Response(200, json={"orderId": path.rsplit("/", 1)[1], "status": self.order_status, "from": self.name},

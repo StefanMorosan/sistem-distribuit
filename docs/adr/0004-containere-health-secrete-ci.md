@@ -25,6 +25,14 @@
 | Secrete în variabile de mediu | Vizibile în `docker inspect` și moștenite de procesele copil. Rămân acceptate pentru rularea locală, fără Docker. |
 | Câte o imagine per serviciu | Patru build-uri pentru același cod; diferă doar comanda. |
 
+## Ipoteze
+
+- Toate serviciile rulează pe o singură gazdă Docker; scalarea pe mai multe mașini nu este cerută în acest increment.
+- Secretul se schimbă rar, deci repornirea serviciului la rotire este acceptabilă.
+- O dependență opțională căzută (broker, Payment Service) este o situație temporară, pe care serviciul o poate tolera fără repornire.
+- Mediul de CI (GitHub Actions, Ubuntu) poate rula Docker Compose și Redis.
+- Log-urile pe stdout sunt colectate de platformă (Docker), deci aplicația nu gestionează fișiere de log.
+
 ## Consecințe
 
 - Pornire, verificare și oprire cu trei comenzi (`docs/runbook.md`). Același sistem rulează și fără Docker (`scripts/run_local_stack.py`).

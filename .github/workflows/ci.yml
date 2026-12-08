@@ -37,9 +37,13 @@ jobs:
       - name: Configurația implicită este validă
         run: PYTHONPATH=src python -m sds.config > /dev/null
       - name: Codul corespunde contractelor
-        run: python scripts/export_openapi.py --check
+        run: |
+          python scripts/export_openapi.py --check
+          python scripts/gen_grpc.py --check
       - name: Teste
         run: python -m pytest -q
+      - name: Agentul de mesaje cu procese separate (socket + gRPC)
+        run: python scripts/run_broker_demo.py --evidence /tmp/broker-demo.log
 
   containers:
     name: sistem containerizat (compose + smoke test)

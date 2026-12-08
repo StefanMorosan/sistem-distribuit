@@ -2,3 +2,4 @@
 -r requirements.txt
 pytest>=8
 fakeredis==2.41.0
+grpcio-tools==1.86.0  # doar pentru regenerarea codului din contracts/broker_v1.proto

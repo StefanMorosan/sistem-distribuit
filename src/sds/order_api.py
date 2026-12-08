@@ -3,6 +3,12 @@
 POST /v1/orders  -> 202 Accepted: comanda este înregistrată durabil; plata se face asincron (worker).
 GET  /v1/orders/{orderId} -> starea comenzii, inclusiv rezultatul plății.
 
+API 1.2.0 (indicațiile Web Proxy, modificări compatibile):
+GET  /v1/orders?offset=0&limit=20 -> o pagină de comenzi (listă cu `offset` și `limit`).
+PUT  /v1/orders/{orderId} -> clientul (de ex. un nod sursă) trimite comanda cu un id ales de el; PUT este
+     idempotent prin definiție: URL-ul este cheia, deci nu cere `Idempotency-Key`.
+Toate răspunsurile de succes pot fi JSON sau XML, după antetul `Accept` (src/sds/representation.py).
+
 Răspunsul 202 înseamnă „comanda există și evenimentul ei va fi publicat”, nu „plata s-a efectuat”.
 Dacă broker-ul este indisponibil la POST, comanda rămâne în outbox și răspunsul este tot 202:
 promisiunea făcută clientului este susținută de tranzacția locală, nu de broker.
@@ -17,7 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Annotated, Literal, Optional
 
-from fastapi import FastAPI, Header, Request, Response
+from fastapi import FastAPI, Header, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .broker import Broker
@@ -33,11 +39,12 @@ from .http_common import (
     require_idempotency_key,
 )
 from .health import Check, add_health_routes
+from .representation import MEDIA_TYPES, preferred_format, render
 from .logs import StructuredLogger
 from .order_service import IdempotencyConflict, OrderRecord, OrderRepository, relay_outbox
 from .producer import Producer
 
-API_VERSION = "1.1.0"
+API_VERSION = "1.2.0"
 
 # TTL după stare. O stare finală nu se mai schimbă prin fluxul automat; `needs_reconciliation` poate deveni
 # `paid` după o reconciliere manuală, deci rămâne cu TTL scurt.
@@ -78,6 +85,35 @@ class OrderView(BaseModel):
     currency: str
     createdAt: str
     payment: Optional[PaymentInfo] = None
+
+
+class OrderPage(BaseModel):
+    items: list[OrderView]
+    offset: int
+    limit: int
+    total: int
+
+
+MAX_PAGE = 100
+ORDER_ID_PATTERN = r"^[A-Za-z0-9._:\-]{1,64}$"
+# În OpenAPI, fiecare răspuns de succes are și varianta XML.
+XML_ALTERNATIVE = {"content": {MEDIA_TYPES["xml"]: {"schema": {"type": "string", "description": "aceleași câmpuri, ca elemente XML"}}}}
+
+
+def negotiate(request: Request) -> str:
+    """Formatul cerut de client; 406 dacă nu acceptă nici JSON, nici XML. Se apelează ÎNAINTE de orice efect."""
+    fmt = preferred_format(request.headers.get("accept"))
+    if fmt is None:
+        raise ApiError(406, "NOT_ACCEPTABLE", "formate suportate: application/json, application/xml")
+    return fmt
+
+
+def reply(model: BaseModel, fmt: str, root: str, status: int = 200, headers: Optional[dict] = None,
+          item_tag: str = "item") -> Response:
+    body, media_type = render(model.model_dump(mode="json"), fmt, root, item_tag)
+    response = Response(content=body, status_code=status, media_type=media_type, headers=headers)
+    response.headers["Vary"] = "Accept"
+    return response
 
 
 @dataclass
@@ -121,15 +157,15 @@ def create_order_app(repo: OrderRepository, broker: Broker, *, logger: Optional[
         status_code=202,
         openapi_extra=header_docs(idempotency_required=True),
         response_model=OrderAccepted,
-        responses=error_responses(400, 409, 422, 504),
+        responses={**error_responses(400, 406, 409, 422, 504), 202: XML_ALTERNATIVE},
         summary="Înregistrează o comandă (idempotent după Idempotency-Key)",
     )
     def create_order(
         body: CreateOrderRequest,
         request: Request,
-        response: Response,
         idempotency_key: Annotated[Optional[str], Header(alias=IDEMPOTENCY_HEADER)] = None,
     ) -> OrderAccepted:
+        fmt = negotiate(request)
         key = require_idempotency_key(idempotency_key)
         cid = correlation_id_of(request)
         data = body.model_dump()
@@ -137,34 +173,85 @@ def create_order_app(repo: OrderRepository, broker: Broker, *, logger: Optional[
             record, created = repo.create_or_get(key, request_hash(data), data["amountCents"], data["currency"], cid)
         except IdempotencyConflict:
             raise ApiError(409, "IDEMPOTENCY_KEY_REUSED", "cheia a fost folosită pentru o altă comandă") from None
+        headers = {"Location": f"/v1/orders/{record.order_id}"}
         if not created:
-            response.headers[REPLAYED_HEADER] = "true"
+            headers[REPLAYED_HEADER] = "true"
         log.event("order_accepted" if created else "order_replayed", correlation_id=record.correlation_id,
                   message_id=record.message_id, request_id=key, result=record.order_id)
         # Publicare imediată, best effort. Dacă eșuează, evenimentul rămâne în outbox pentru worker.
         relay_outbox(repo, producer, log, message_id=record.message_id)
-        response.headers["Location"] = f"/v1/orders/{record.order_id}"
-        return OrderAccepted(orderId=record.order_id, status="accepted", amountCents=record.amount_cents,
-                             currency=record.currency, correlationId=record.correlation_id,
-                             createdAt=record.created_at)
+        return reply(_accepted(record), fmt, "order", 202, headers)
+
+    @app.put(
+        "/v1/orders/{order_id}",
+        status_code=201,
+        openapi_extra=header_docs(idempotency_required=False),
+        response_model=OrderAccepted,
+        responses={**error_responses(406, 409, 422, 504), 200: {"model": OrderAccepted, **XML_ALTERNATIVE},
+                   201: XML_ALTERNATIVE},
+        summary="Înregistrează o comandă cu id ales de client (idempotent prin URL)",
+    )
+    def put_order(
+        body: CreateOrderRequest,
+        request: Request,
+        order_id: Annotated[str, Path(pattern=ORDER_ID_PATTERN)],
+    ) -> OrderAccepted:
+        fmt = negotiate(request)
+        cid = correlation_id_of(request)
+        data = body.model_dump()
+        try:
+            record, created = repo.put(order_id, request_hash(data), data["amountCents"], data["currency"], cid)
+        except IdempotencyConflict:
+            raise ApiError(409, "ORDER_ID_CONFLICT",
+                           "comanda există deja cu alt conținut; o comandă acceptată nu se modifică") from None
+        headers = {"Location": f"/v1/orders/{record.order_id}"}
+        if not created:
+            headers[REPLAYED_HEADER] = "true"
+        log.event("order_accepted" if created else "order_replayed", correlation_id=record.correlation_id,
+                  message_id=record.message_id, request_id=f"put:{order_id}", result=record.order_id, method="PUT")
+        relay_outbox(repo, producer, log, message_id=record.message_id)
+        return reply(_accepted(record), fmt, "order", 201 if created else 200, headers)
+
+    @app.get(
+        "/v1/orders",
+        response_model=OrderPage,
+        responses={**error_responses(406, 422), 200: XML_ALTERNATIVE},
+        summary="O pagină de comenzi (offset, limit)",
+    )
+    def list_orders(
+        request: Request,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 20,
+    ) -> OrderPage:
+        fmt = negotiate(request)
+        faults.before_read()
+        records, total = repo.list(offset, limit)
+        page = OrderPage(items=[_view(r, repo, broker) for r in records], offset=offset, limit=limit, total=total)
+        # Lista se schimbă la fiecare comandă nouă: nu se pune în cache (gateway-ul o trimite mereu la backend).
+        return reply(page, fmt, "orders", headers={"Cache-Control": "no-store"}, item_tag="order")
 
     @app.get(
         "/v1/orders/{order_id}",
         response_model=OrderView,
-        responses=error_responses(404, 422),
+        responses={**error_responses(404, 406, 422), 200: XML_ALTERNATIVE},
         summary="Starea unei comenzi",
     )
-    def get_order(order_id: str, response: Response) -> OrderView:
+    def get_order(order_id: str, request: Request) -> OrderView:
+        fmt = negotiate(request)
         faults.before_read()
         record = repo.get(order_id)
         if record is None:
             raise ApiError(404, "ORDER_NOT_FOUND", "comanda nu există")
         view = _view(record, repo, broker)
         max_age = FINAL_MAX_AGE_S if view.status in FINAL_STATUSES else PENDING_MAX_AGE_S
-        response.headers["Cache-Control"] = f"max-age={max_age}"
-        return view
+        return reply(view, fmt, "order", headers={"Cache-Control": f"max-age={max_age}"})
 
     return app
+
+
+def _accepted(record: OrderRecord) -> OrderAccepted:
+    return OrderAccepted(orderId=record.order_id, status="accepted", amountCents=record.amount_cents,
+                         currency=record.currency, correlationId=record.correlation_id, createdAt=record.created_at)
 
 
 def _view(record: OrderRecord, repo: OrderRepository, broker: Broker) -> OrderView:

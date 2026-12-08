@@ -87,6 +87,26 @@ Toate sunt automatizate în `python scripts/run_container_scenarios.py` (~2 minu
 
 Fără Docker: `python scripts/run_local_stack.py --b1-latency-ms 800 --payment-latency-ms 1000 --workers 4`.
 
+## 4b. Agentul de mesaje în rețea (socket-uri și gRPC)
+
+Separat de sistemul de comenzi; fiecare comandă într-un terminal (cu `PYTHONPATH=src`, sau `$env:PYTHONPATH="src"` în PowerShell).
+
+```bash
+# Partea 1: socket-uri TCP (port 7000). Fără --data: stocare doar în memorie.
+python -m sds.msgbroker.socket_broker --data data/broker.jsonl
+python -m sds.msgbroker.receiver --id receiver-1 --topics order.created --seen data/receiver-1.seen
+python -m sds.msgbroker.sender --topic order.created --count 3            # multicast
+python -m sds.msgbroker.sender --topic order.created --to receiver-1     # unicast
+python -m sds.msgbroker.sender --format xml --topic order.created        # același agent, cadre XML
+
+# Partea 2: gRPC (port 7001), aceleași opțiuni
+python -m sds.msgbroker.grpc_broker --data data/broker-grpc.jsonl
+python -m sds.msgbroker.receiver --transport grpc --id receiver-1 --topics order.created
+python -m sds.msgbroker.sender --transport grpc --topic order.created
+```
+
+Totul automat, cu verificări: `python scripts/run_broker_demo.py` (dovada: `docs/evidence/lab2-broker-demo.md`). Protocolul: `contracts/broker-socket.v1.md` și `contracts/broker_v1.proto`. Dacă se schimbă `.proto`: `python scripts/gen_grpc.py`.
+
 ## 5. Oprire
 
 ```bash
@@ -103,4 +123,4 @@ Oprirea trimite SIGTERM. Serverele HTTP termină cererile în curs, iar worker-u
 
 ## 7. CI
 
-`.github/workflows/ci.yml` rulează la fiecare push pe `main`, la tag-uri `lab*-v*` și la pull request-uri. Pașii sunt aceiași ca în secțiunile 1, 2 și 4: teste, `export_openapi.py --check`, `docker compose up --wait`, smoke test, smoke test cu o instanță oprită, `docker compose down -v`.
+`.github/workflows/ci.yml` rulează la fiecare push pe `main`, la tag-uri `lab*-v*` și la pull request-uri. Pașii sunt aceiași ca în secțiunile 1, 2 și 4: teste, `export_openapi.py --check`, `gen_grpc.py --check`, demonstrația agentului de mesaje, `docker compose up --wait`, smoke test, smoke test cu o instanță oprită, `docker compose down -v`.

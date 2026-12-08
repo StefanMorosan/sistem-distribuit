@@ -103,11 +103,13 @@ def test_invalidator_deletes_only_fresh_key_and_survives_redis_failure():
     server = fakeredis.FakeServer()
     sync = fakeredis.FakeRedis(server=server)
     sync.set(order_key("ORD-1"), "x")
+    sync.set(order_key("ORD-1", "xml"), "x")
     sync.set(stale_key("ORD-1"), "x")
     logs = []
     inv = CacheInvalidator(sync, logger=StructuredLogger("w", sink=logs.append))
     assert inv.invalidate_order("ORD-1", correlation_id="corr-i")
     assert sync.get(order_key("ORD-1")) is None and sync.get(stale_key("ORD-1")) is not None
+    assert sync.get(order_key("ORD-1", "xml")) is None  # ambele forme (JSON și XML) ale comenzii
 
     server.connected = False  # Redis indisponibil
     assert inv.invalidate_order("ORD-1") is False

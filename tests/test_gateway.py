@@ -121,6 +121,18 @@ def test_post_without_key_is_retried_when_request_never_left():
     assert run(scenario()).status_code == 202  # conexiune refuzată: cererea nu a ajuns, deci retry sigur
 
 
+def test_put_is_retried_on_another_backend_because_put_is_idempotent():
+    b1, b2 = FakeBackend("b1", "error"), FakeBackend("b2")
+
+    async def scenario():
+        _, client = gateway_for(b1, b2, balancing="round_robin")
+        return await client.put("/v1/orders/SRC-1", json={"amountCents": 1})
+
+    r = run(scenario())
+    assert r.status_code == 201 and r.json()["from"] == "b2"  # fără Idempotency-Key: URL-ul este cheia
+    assert (b1.calls, b2.calls) == (1, 1)
+
+
 def test_deadline_is_propagated_and_respected():
     b1, b2 = FakeBackend("b1", "slow", delay_s=2.0), FakeBackend("b2", "slow", delay_s=2.0)
 
@@ -263,6 +275,39 @@ def test_responses_without_max_age_errors_and_queries_are_not_cached():
 
     assert run(scenario()) == "BYPASS"
     assert b1.calls == 5
+
+
+def test_json_and_xml_are_cached_separately_and_never_mixed():
+    b1 = FakeBackend("b1")
+    cache = SafeCache(MemoryCache())
+
+    async def scenario():
+        _, client = gateway_for(b1, cache=cache)
+        xml1 = await client.get("/v1/orders/ORD-1", headers={"Accept": "application/xml"})
+        json1 = await client.get("/v1/orders/ORD-1")
+        xml2 = await client.get("/v1/orders/ORD-1", headers={"Accept": "application/xml"})
+        json2 = await client.get("/v1/orders/ORD-1", headers={"Accept": "application/json"})
+        return xml1, json1, xml2, json2
+
+    xml1, json1, xml2, json2 = run(scenario())
+    assert [r.headers["X-Cache"] for r in (xml1, json1, xml2, json2)] == ["MISS", "MISS", "HIT", "HIT"]
+    assert xml2.headers["content-type"].startswith("application/xml") and xml2.text.startswith("<order>")
+    assert json2.json()["orderId"] == "ORD-1"
+    assert xml1.headers["vary"] == "Accept"
+    assert b1.calls == 2
+
+
+def test_unsupported_accept_bypasses_cache():
+    b1 = FakeBackend("b1")
+    cache = SafeCache(MemoryCache())
+
+    async def scenario():
+        _, client = gateway_for(b1, cache=cache)
+        await client.get("/v1/orders/ORD-1", headers={"Accept": "text/html"})
+        return await client.get("/v1/orders/ORD-1", headers={"Accept": "text/html"})
+
+    assert run(scenario()).headers["X-Cache"] == "BYPASS"
+    assert b1.calls == 2
 
 
 def test_concurrent_misses_are_coalesced_into_one_backend_call():

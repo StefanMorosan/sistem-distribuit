@@ -26,6 +26,14 @@ Worker-ul de plăți apelează sincron serviciul extern Payment Service. Scenari
 | Deadline absolut (oră UTC) | Depinde de sincronizarea ceasurilor. |
 | Publicare directă în broker din API | O cădere după commit pierde evenimentul. |
 
+## Ipoteze
+
+- Payment Service respectă contractul: aceeași `Idempotency-Key` cu același corp produce cel mult un efect.
+- Un 4xx de contract este permanent: retrimiterea aceleiași cereri nu o face validă.
+- Rețeaua poate pierde cereri și răspunsuri, dar nu le modifică (fără corupere sau reordonare în interiorul unei cereri HTTP).
+- `orderId` identifică unic comanda, deci `pay-{orderId}` este o cheie stabilă între încercări și reporniri.
+- Clientul și serverul nu au ceasuri sincronizate; de aceea se transmite un buget relativ, nu o oră absolută.
+
 ## Consecințe
 
 - Payment Service păstrează fiecare cheie. Fără retenție, tabela crește (increment 4).

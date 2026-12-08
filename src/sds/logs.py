@@ -14,18 +14,29 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
 
 LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 
+_STDOUT_LOCK = threading.Lock()
+
+
+def _stdout(line: str) -> None:
+    # O singură scriere per linie, sub lock: în procesele cu mai multe fire, `print` scrie textul și `\n`
+    # separat, iar două evenimente simultane puteau ajunge pe aceeași linie.
+    with _STDOUT_LOCK:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
 
 class StructuredLogger:
     def __init__(self, component: str, sink: Optional[Callable[[str], None]] = None,
                  min_level: Optional[str] = None) -> None:
         self.component = component
-        self._sink = sink if sink is not None else (lambda line: print(line, file=sys.stdout, flush=True))
+        self._sink = sink if sink is not None else _stdout
         level = (min_level or os.environ.get("SDS_LOG_LEVEL") or "INFO").upper()
         self._min = LEVELS.get(level, LEVELS["INFO"])
 

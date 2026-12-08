@@ -6,12 +6,13 @@ le protejează de dependențele lente sau indisponibile:
 - load balancing „least outstanding requests”: cererea merge la instanța cu cele mai puține cereri în
   curs. O instanță lentă acumulează cereri și primește automat mai puțin trafic;
 - timeout per încercare și deadline total (propagat în `X-Timeout-Ms`);
-- retry pe ALTĂ instanță, cu backoff și jitter, doar când semantica permite: GET întotdeauna, POST doar cu
-  `Idempotency-Key` (contractul din increment 2 garantează că repetarea nu dublează efectul);
+- retry pe ALTĂ instanță, cu backoff și jitter, doar când semantica permite: GET și PUT întotdeauna
+  (idempotente prin definiție), POST doar cu `Idempotency-Key` (contractul din increment 2 garantează
+  că repetarea nu dublează efectul);
 - circuit breaker per instanță: o instanță care eșuează nu mai primește trafic o perioadă;
 - bulkhead per instanță (cereri simultane maxime) și limită globală de concurență, cu respingere
   rapidă (503 OVERLOADED + Retry-After) în loc de o coadă nelimitată;
-- cache pentru `GET /v1/orders/{id}` (TTL din `Cache-Control`), coalescența cererilor identice și
+- cache pentru `GET /v1/orders/{id}` (TTL din `Cache-Control`, câte o intrare pentru JSON și XML), coalescența cererilor identice și
   stale-if-error: dacă nicio instanță nu răspunde, se servește ultima copie cunoscută, marcată `X-Cache: STALE`.
 
 Modul `SDS_GW_PROTECTIONS=off` dezactivează toate protecțiile (round robin, fără timeout scurt, fără retry,
@@ -34,6 +35,7 @@ import httpx
 from fastapi import FastAPI, Request, Response
 
 from .cache import SafeCache, build_cache, max_age_of, order_key, stale_key
+from .representation import preferred_format
 from .deadline import TIMEOUT_HEADER, Deadline
 from .http_common import CORRELATION_HEADER, correlation_id_of, deadline_of, error_response, install_http_common
 from .health import Check, add_health_routes
@@ -42,7 +44,7 @@ from .resilience import CircuitBreaker, ConcurrencyLimiter, Overloaded, SingleFl
 
 CACHEABLE_PATH = re.compile(r"^/v1/orders/[A-Za-z0-9._:\-]{1,128}$")
 REQUEST_HEADERS = ("content-type", "accept", "idempotency-key")
-RESPONSE_HEADERS = ("content-type", "location", "idempotent-replayed", "cache-control", "retry-after")
+RESPONSE_HEADERS = ("content-type", "location", "idempotent-replayed", "cache-control", "retry-after", "vary")
 CACHE_HEADER = "X-Cache"
 UPSTREAM_HEADER = "X-Upstream"
 
@@ -200,7 +202,8 @@ class Gateway:
     # ------------------------------------------------------------------ apelul către instanțe
     async def forward(self, method: str, path: str, query: str, headers: dict, body: bytes, cid: str,
                       deadline: Deadline) -> Upstream:
-        retry_allowed = method == "GET" or "idempotency-key" in headers
+        # GET și PUT sunt idempotente prin definiție (HTTP); POST doar cu Idempotency-Key.
+        retry_allowed = method in ("GET", "PUT") or "idempotency-key" in headers
         tried: list[Backend] = []
         timed_out = False
         last_error: Optional[str] = None
@@ -301,17 +304,24 @@ class Gateway:
                 return self._failure_response(failure, cid)
             return self._upstream_response(upstream, "BYPASS", info)
 
+        fmt = preferred_format(headers.get("accept"))
+        if fmt is None:  # niciun format suportat: backend-ul răspunde 406, nu se pune nimic în cache
+            try:
+                return self._upstream_response(await call(), "BYPASS", info)
+            except UpstreamFailure as failure:
+                info["attempts"] = failure.attempts
+                return self._failure_response(failure, cid)
         order_id = path.rsplit("/", 1)[1]
-        cached = await self.cache.get(order_key(order_id))
+        cached = await self.cache.get(order_key(order_id, fmt))
         if cached is not None:
             self.cache.stats["hit"] += 1
             info["cache"] = "HIT"
             return self._cached_response(cached, "HIT")
         try:
-            upstream, shared = await self.single_flight.do(order_key(order_id), call)
+            upstream, shared = await self.single_flight.do(order_key(order_id, fmt), call)
         except UpstreamFailure as failure:
             info["attempts"] = failure.attempts
-            stale = await self.cache.get(stale_key(order_id))
+            stale = await self.cache.get(stale_key(order_id, fmt))
             if stale is not None:
                 self.cache.stats["stale"] += 1
                 info["cache"] = "STALE"
@@ -327,10 +337,10 @@ class Gateway:
             ttl = max_age_of(upstream.headers.get("cache-control"))
             if ttl is not None:
                 entry = {"status": upstream.status, "body": upstream.body.decode("utf-8"),
-                         "headers": {k: v for k, v in upstream.headers.items() if k.lower() in ("content-type", "cache-control")},
+                         "headers": {k: v for k, v in upstream.headers.items() if k.lower() in ("content-type", "cache-control", "vary")},
                          "storedAt": time.time(), "backend": upstream.backend}
-                await self.cache.set(order_key(order_id), entry, ttl)
-                await self.cache.set(stale_key(order_id), entry, max(ttl, self.config.stale_ttl_s))
+                await self.cache.set(order_key(order_id, fmt), entry, ttl)
+                await self.cache.set(stale_key(order_id, fmt), entry, max(ttl, self.config.stale_ttl_s))
         return self._upstream_response(upstream, "MISS", info)
 
     def _upstream_response(self, upstream: Upstream, cache_label: str, info: dict) -> Response:
@@ -393,7 +403,7 @@ def create_gateway_app(gateway: Gateway) -> FastAPI:
         """Diagnostic: starea instanțelor, a circuitelor, a limitelor și a cache-ului. Ieftin, fără efecte."""
         return gateway.snapshot()
 
-    @app.api_route("/v1/{rest:path}", methods=["GET", "POST"], include_in_schema=False)
+    @app.api_route("/v1/{rest:path}", methods=["GET", "POST", "PUT"], include_in_schema=False)
     async def proxy(request: Request, rest: str) -> Response:
         return await gateway.handle(request)
 

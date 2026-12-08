@@ -1,6 +1,6 @@
 """Cache pentru citirile frecvente (increment 3).
 
-Ce se pune în cache: răspunsurile 200 la `GET /v1/orders/{id}`, cu TTL dictat de backend prin
+Ce se pune în cache: răspunsurile 200 la `GET /v1/orders/{id}`, separat pentru JSON și XML, cu TTL dictat de backend prin
 `Cache-Control: max-age` (TTL după stare: o comandă în stare finală se schimbă rar, una `accepted` se
 schimbă curând). Lângă copia „proaspătă” se păstrează o copie „stale”, cu TTL mai lung, servită doar
 când niciun backend nu poate răspunde (stale-if-error), marcată explicit `X-Cache: STALE`.
@@ -29,12 +29,20 @@ KEY_PREFIX = "sds:"
 _MAX_AGE = re.compile(r"(?:^|,)\s*max-age\s*=\s*(\d+)\s*(?:,|$)", re.IGNORECASE)
 
 
-def order_key(order_id: str) -> str:
-    return f"{KEY_PREFIX}order:{order_id}"
+FORMATS = ("json", "xml")
 
 
-def stale_key(order_id: str) -> str:
-    return f"{KEY_PREFIX}order-stale:{order_id}"
+def _suffix(fmt: str) -> str:
+    # JSON păstrează cheia din increment 3; XML are cheie proprie (răspunsurile au `Vary: Accept`).
+    return "" if fmt == "json" else f":{fmt}"
+
+
+def order_key(order_id: str, fmt: str = "json") -> str:
+    return f"{KEY_PREFIX}order:{order_id}{_suffix(fmt)}"
+
+
+def stale_key(order_id: str, fmt: str = "json") -> str:
+    return f"{KEY_PREFIX}order-stale:{order_id}{_suffix(fmt)}"
 
 
 def max_age_of(cache_control: Optional[str]) -> Optional[int]:
@@ -192,7 +200,7 @@ class CacheInvalidator:
 
     def invalidate_order(self, order_id: str, *, correlation_id: Optional[str] = None) -> bool:
         try:
-            self._r.delete(order_key(order_id))
+            self._r.delete(*(order_key(order_id, fmt) for fmt in FORMATS))  # ambele forme ale aceleiași comenzi
         except Exception as exc:  # noqa: BLE001
             self._log.event("cache_invalidation_failed", level="WARNING", correlation_id=correlation_id,
                             result=order_id, error_code=type(exc).__name__)

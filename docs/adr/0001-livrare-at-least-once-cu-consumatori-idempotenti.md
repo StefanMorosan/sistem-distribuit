@@ -26,6 +26,14 @@ Fluxul producer–broker–consumer trebuie să livreze fiecare comandă către 
 | **Transactional outbox** | Potrivit pentru publicare, nu rezolvă problema consumatorului. Poate fi discutat în increment-ul 2. |
 | **Deduplicare numai în broker** | Insuficient: broker-ul nu vede efectul; după căderea de după efect, nu știe că efectul există. |
 
+## Ipoteze
+
+- Efectul local (inserarea comenzii) și deduplicarea se fac în aceeași bază de date, deci pot fi atomice într-o singură instrucțiune SQL.
+- Mesajele duplicate sunt rare, iar costul lor este doar o verificare de cheie primară.
+- Un consumator care nu confirmă în visibility timeout este considerat căzut; durata prelucrării normale este mult sub acest timp.
+- Ordinea mesajelor nu este necesară pentru corectitudine: fiecare comandă este independentă de celelalte.
+- Ceasul local este monoton pe durata unui lease.
+
 ## Consecințe
 
 - Consumatorii trebuie să fie idempotenți. Orice efect nou trebuie să aibă o cheie de idempotență (aici `messageId`).

@@ -1,0 +1,76 @@
+// Contractul agentului de mesaje pe gRPC (proiectul 1, partea 2).
+// Același model ca protocolul pe socket-uri (contracts/broker-socket.v1.md); se schimbă doar transportul
+// și reprezentarea datelor: în loc de JSON scris de mână, mesajele sunt descrise aici și serializate în protobuf.
+//
+// Codul Python generat: src/sds/msgbroker/grpc_gen/ (python scripts/gen_grpc.py; --check verifică
+// că e la zi). Reguli de evoluție: câmpurile noi primesc numere noi; numerele existente nu se refolosesc
+// și nu-și schimbă tipul. O schimbare incompatibilă = pachet nou, sds.broker.v2.
+
+syntax = "proto3";
+
+package sds.broker.v1;
+
+// Envelope-ul din contracts/message-envelope.v1.md.
+// payload_json rămâne JSON: agentul nu interpretează conținutul, îl transmite neschimbat.
+message Envelope {
+  string message_id = 1;
+  string correlation_id = 2;
+  string message_type = 3;   // = subiectul (topic) după care se face rutarea
+  int32 schema_version = 4;
+  string occurred_at = 5;    // ISO 8601 UTC, cu sufixul Z
+  string payload_json = 6;   // un obiect JSON
+}
+
+message PublishRequest {
+  Envelope message = 1;
+  string to = 2;             // gol = multicast către abonații subiectului; altfel unicast către acest subscriber_id
+}
+
+message PublishReply {
+  string message_id = 1;
+  string status = 2;         // "accepted" | "duplicate"
+}
+
+message SubscribeRequest {
+  string subscriber_id = 1;
+  repeated string topics = 2;
+}
+
+message Delivery {
+  Envelope message = 1;
+  int32 attempt = 2;         // 1 = prima livrare; > 1 = relivrare
+}
+
+message AckRequest {
+  string subscriber_id = 1;
+  string message_id = 2;
+}
+
+message NackRequest {
+  string subscriber_id = 1;
+  string message_id = 2;
+  bool permanent = 3;        // true = dead letter imediat
+  string reason = 4;
+}
+
+message AckReply {
+  bool accepted = 1;         // false = mesajul nu era în zbor pentru acest abonat (ACK întârziat sau dublu)
+}
+
+message StatsRequest {}
+
+message StatsReply {
+  string stats_json = 1;
+}
+
+// Erorile sunt coduri de stare gRPC; detaliile poartă codul din contract:
+//   INVALID_ARGUMENT  "INVALID_MESSAGE: ..." / "UNSUPPORTED_SCHEMA_VERSION: ..." / "INVALID_TOPIC: ..."
+//   NOT_FOUND         "UNKNOWN_RECEIVER: ..." (unicast către un receptor necunoscut)
+//   DEADLINE_EXCEEDED clientul a fixat un deadline și agentul nu a răspuns la timp
+service Broker {
+  rpc Publish(PublishRequest) returns (PublishReply);
+  rpc Subscribe(SubscribeRequest) returns (stream Delivery);   // fluxul rămâne deschis cât e conectat abonatul
+  rpc Ack(AckRequest) returns (AckReply);
+  rpc Nack(NackRequest) returns (AckReply);
+  rpc Stats(StatsRequest) returns (StatsReply);
+}

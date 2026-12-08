@@ -10,8 +10,10 @@ Punctul de intrare al clienților începând cu increment 3. Gateway-ul expune *
 | Rută | Comportament |
 |------|--------------|
 | `POST /v1/orders` | transmisă unei instanțe; niciodată din cache |
-| `GET /v1/orders/{orderId}` | servită din cache dacă există o copie validă; altfel transmisă unei instanțe |
-| alte rute `/v1/...` (GET, POST) | transmise fără cache |
+| `PUT /v1/orders/{orderId}` | transmisă unei instanțe; niciodată din cache |
+| `GET /v1/orders/{orderId}` | servită din cache dacă există o copie validă **în formatul cerut** (JSON sau XML, după `Accept`); altfel transmisă unei instanțe |
+| `GET /v1/orders?offset=&limit=` | transmisă fără cache (lista se schimbă la fiecare comandă nouă) |
+| alte rute `/v1/...` (GET, POST, PUT) | transmise fără cache |
 | `GET /gateway/status` | diagnostic: instanțe, starea circuitelor, limitare, statistici cache. Fără efecte, fără I/O. |
 
 ## Antete adăugate în răspuns
@@ -30,6 +32,7 @@ Punctul de intrare al clienților începând cu increment 3. Gateway-ul expune *
 
 ## Cache
 
+- JSON și XML au intrări separate în cache (răspunsurile au `Vary: Accept`): un client care cere XML nu primește niciodată copia JSON. Invalidarea le șterge pe amândouă. Un `Accept` fără format suportat ocolește cache-ul (Order API răspunde 406).
 - Se pun în cache doar răspunsurile `200` la `GET /v1/orders/{orderId}`, cu TTL-ul din `Cache-Control: max-age` trimis de Order API: **300 s pentru stări finale** (`paid`, `declined`, `payment_failed`), **2 s pentru celelalte**. `no-store`, `private`, `no-cache` sau lipsa antetului înseamnă că răspunsul nu se pune în cache. Erorile, inclusiv 404, nu se pun în cache.
 - Lângă copia proaspătă se păstrează o copie pentru degradare, timp de `SDS_GW_STALE_TTL_S` (implicit 300 s). Ea este servită **numai** când toate încercările către instanțe au eșuat.
 - Invalidare: după înregistrarea plății, worker-ul șterge copia proaspătă din Redis. Următorul GET vede imediat noua stare (`test_end_to_end_payment_invalidates_gateway_cache`). Cu `SDS_CACHE_URL=memory` nu există invalidare între procese, iar vechimea maximă este TTL-ul (2 s).
@@ -51,5 +54,6 @@ Erorile 4xx ale instanțelor (400, 404, 409, 422) sunt transmise neschimbate și
 ## Politica de retry
 
 - **GET:** până la `SDS_GW_MAX_ATTEMPTS` încercări, fiecare pe **altă** instanță, cu backoff mic și jitter, în deadline.
+- **PUT:** la fel ca GET. PUT este idempotent prin definiție: URL-ul conține identificatorul comenzii, iar Order API întoarce aceeași comandă la repetare.
 - **POST cu `Idempotency-Key`:** la fel. Contractul Order API garantează că repetarea nu creează o a doua comandă.
 - **POST fără cheie:** se reîncearcă doar dacă cererea sigur nu a plecat (conexiune refuzată). Altfel, eroarea ajunge la client. Order API respinge oricum un POST fără cheie (400), dar gateway-ul nu se bazează pe asta.
